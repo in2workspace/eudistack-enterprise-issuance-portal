@@ -1,0 +1,114 @@
+// Applied by build.gradle only with the audit enabled (DT-002 AD-12): everything that needs the private audit
+// starter lives here, in src/audit and in src/auditTest, so a build without credentials never sees it.
+
+repositories {
+    // Audit starter (private GitHub Packages): reading it needs a token with read:packages.
+    maven {
+        name = 'GitHubPackages'
+        url = uri('https://maven.pkg.github.com/in2workspace/eudistack-platform-audit-starter')
+        credentials {
+            username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
+            password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+        }
+    }
+}
+
+sourceSets {
+    audit {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+    auditTest {
+        compileClasspath += sourceSets.main.output + sourceSets.audit.output + sourceSets.test.output
+        runtimeClasspath += sourceSets.main.output + sourceSets.audit.output + sourceSets.test.output
+    }
+}
+
+configurations {
+    auditImplementation.extendsFrom implementation
+    auditCompileOnly.extendsFrom compileOnly
+    auditAnnotationProcessor.extendsFrom annotationProcessor
+    auditRuntimeOnly.extendsFrom runtimeOnly
+    auditTestImplementation.extendsFrom auditImplementation, testImplementation
+    auditTestCompileOnly.extendsFrom testCompileOnly
+    auditTestAnnotationProcessor.extendsFrom testAnnotationProcessor
+    auditTestRuntimeOnly.extendsFrom auditRuntimeOnly, testRuntimeOnly
+}
+
+dependencies {
+    // Outbox of audit events towards the Audit API; publisher and dispatcher are off by default.
+    auditImplementation 'com.eudistack:auditoria-spring-boot-starter:0.1.0'
+}
+
+// The executable jar takes the adapters into BOOT-INF/classes and the starter into BOOT-INF/lib.
+tasks.named('bootJar') {
+    classpath = files(sourceSets.main.output, sourceSets.audit.output, configurations.auditRuntimeClasspath)
+    finalizedBy 'verifyAuditJar'
+}
+
+// Also run by a build that skips the checks, such as the image build: an image meant to audit never ships without it.
+tasks.register('verifyAuditJar') {
+    description = 'Checks that the executable jar carries the audit starter and the portal adapters.'
+    group = 'verification'
+    def jar = tasks.named('bootJar').flatMap { it.archiveFile }
+    inputs.file(jar)
+    doLast {
+        def entries = new java.util.zip.ZipFile(jar.get().asFile).withCloseable { zip ->
+            Collections.list(zip.entries()).collect { it.name }
+        }
+        if (!entries.any { it ==~ /BOOT-INF\/lib\/auditoria-spring-boot-starter-.*\.jar/ }) {
+            throw new GradleException('The executable jar does not carry the audit starter in BOOT-INF/lib')
+        }
+        def base = 'BOOT-INF/classes/es/in2/issuanceportal/'
+        def missing = [
+                'shared/audit/AuditOutbox.class',
+                'shared/audit/IssuancePortalAuditContextResolver.class',
+                'journey/infrastructure/audit/OutboxJourneyAuditTrail.class',
+                'journey/infrastructure/audit/OutboxIncidentAuditTrail.class',
+                'journey/infrastructure/systemtoken/AuditTokenConfiguration.class',
+                'authenticsource/infrastructure/audit/OutboxAuthenticSourceAuditTrail.class'
+        ].findAll { !entries.contains(base + it) }
+        if (!missing.isEmpty()) {
+            throw new GradleException("The executable jar does not carry these audit classes: ${missing}")
+        }
+    }
+}
+
+def auditTest = tasks.register('auditTest', Test) {
+    description = 'Tests of the code that needs the audit starter.'
+    group = 'verification'
+    testClassesDirs = sourceSets.auditTest.output.classesDirs
+    classpath = sourceSets.auditTest.runtimeClasspath
+    useJUnitPlatform()
+    shouldRunAfter 'test'
+}
+
+tasks.named('check') {
+    dependsOn auditTest
+}
+
+// Coverage, quality and the inventory describe what is deployed: they include the audit sources.
+tasks.named('jacocoTestReport') {
+    mustRunAfter auditTest
+    executionData.from(layout.buildDirectory.file('jacoco/auditTest.exec'))
+    sourceSets project.sourceSets.audit
+}
+
+cyclonedxBom {
+    includeConfigs = ['runtimeClasspath', 'auditRuntimeClasspath']
+}
+
+sonar {
+    properties {
+        property 'sonar.sources', 'src/main/java,src/main/resources,src/audit/java'
+        property 'sonar.tests', 'src/test/java,src/auditTest/java'
+        property 'sonar.java.binaries',
+                (sourceSets.main.output.classesDirs + sourceSets.audit.output.classesDirs).files.join(',')
+        property 'sonar.java.libraries', configurations.auditCompileClasspath.files.join(',')
+        property 'sonar.java.test.binaries',
+                (sourceSets.test.output.classesDirs + sourceSets.auditTest.output.classesDirs).files.join(',')
+        property 'sonar.java.test.libraries', configurations.auditTestCompileClasspath.files.join(',')
+        property 'sonar.junit.reportPaths', ['test', 'auditTest']
+                .collect { layout.buildDirectory.dir("test-results/${it}").get().asFile.path }.join(',')
+    }
+}

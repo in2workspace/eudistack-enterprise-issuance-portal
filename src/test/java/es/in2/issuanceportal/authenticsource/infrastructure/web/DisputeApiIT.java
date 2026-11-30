@@ -1,6 +1,10 @@
 package es.in2.issuanceportal.authenticsource.infrastructure.web;
 
+import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail.DisputeEvent;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail.DisputeResult;
 import es.in2.issuanceportal.session.api.EntitlementRecord;
 import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
@@ -24,6 +28,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
@@ -63,6 +68,8 @@ class DisputeApiIT {
     private JourneySessions sessions;
     @Autowired
     private HolderRefs holderRefs;
+    @MockitoSpyBean
+    private AuthenticSourceAuditTrail trail;
 
     @BeforeEach
     void loadTheDoctorIdConfiguration() throws Exception {
@@ -88,11 +95,14 @@ class DisputeApiIT {
         mvc.perform(dispute(holder, "r1")).andExpect(status().isNoContent());
 
         assertThat(section(holder).requests().getFirst().status()).isEqualTo(EntitlementRecord.Status.UNDER_REVIEW);
-        String logged = output.getOut().substring(before);
-        assertThat(disputeTraces(logged)).singleElement().satisfies(trace -> assertThat(trace)
-                .contains("\"result\":\"sent\"", "\"adapter\":\"simulated\"", "\"attestation_type\":\"doctorid.sd.1\"",
-                        "\"duration_ms\":"));
-        assertThat(logged).doesNotContain(PERSONAL_DATA.toArray(String[]::new));
+        assertThat(disputeTraces()).singleElement().satisfies(trace -> {
+            assertThat(trace.result()).isEqualTo(DisputeResult.SENT);
+            assertThat(trace.adapter()).isEqualTo("simulated");
+            assertThat(trace.attestationType()).isEqualTo("doctorid.sd.1");
+            assertThat(trace.duration()).isNotNull();
+        });
+        assertThat(output.getOut().substring(before) + disputeTraces())
+                .doesNotContain(PERSONAL_DATA.toArray(String[]::new));
     }
 
     @Test
@@ -107,14 +117,13 @@ class DisputeApiIT {
 
     @Test
     @DisplayName("EC-01 — dispute_repeated_is204WithoutTellingTheSourceAgain")
-    void dispute_repeated_is204WithoutTellingTheSourceAgain(CapturedOutput output) throws Exception {
-        int before = output.getOut().length();
+    void dispute_repeated_is204WithoutTellingTheSourceAgain() throws Exception {
         TestHolder holder = checkedJourney("00000001R");
         mvc.perform(dispute(holder, "r1")).andExpect(status().isNoContent());
 
         mvc.perform(dispute(holder, "r1")).andExpect(status().isNoContent());
 
-        assertThat(disputeTraces(output.getOut().substring(before))).hasSize(1);
+        assertThat(disputeTraces()).hasSize(1);
         assertThat(section(holder).requests().getFirst().status()).isEqualTo(EntitlementRecord.Status.UNDER_REVIEW);
     }
 
@@ -211,10 +220,10 @@ class DisputeApiIT {
         mvc.perform(dispute(holder, "r1")).andExpect(status().isNoContent());
 
         assertThat(section(holder).requests().getFirst().status()).isEqualTo(EntitlementRecord.Status.UNDER_REVIEW);
-        String logged = output.getOut().substring(before);
-        assertThat(disputeTraces(logged)).singleElement().satisfies(trace ->
-                assertThat(trace).contains("\"result\":\"not_supported\""));
-        assertThat(logged).doesNotContain(PERSONAL_DATA.toArray(String[]::new));
+        assertThat(disputeTraces()).singleElement().satisfies(trace ->
+                assertThat(trace.result()).isEqualTo(DisputeResult.NOT_SUPPORTED));
+        assertThat(output.getOut().substring(before) + disputeTraces())
+                .doesNotContain(PERSONAL_DATA.toArray(String[]::new));
     }
 
     @Test
@@ -226,10 +235,11 @@ class DisputeApiIT {
         mvc.perform(dispute(holder, "r1")).andExpect(status().isNoContent());
 
         assertThat(section(holder).requests().getFirst().status()).isEqualTo(EntitlementRecord.Status.UNDER_REVIEW);
+        assertThat(disputeTraces()).singleElement().satisfies(trace ->
+                assertThat(trace.result()).isEqualTo(DisputeResult.FAILED));
         String logged = output.getOut().substring(before);
-        assertThat(disputeTraces(logged)).singleElement().satisfies(trace ->
-                assertThat(trace).contains("\"result\":\"failed\""));
-        assertThat(logged).contains("failed: IllegalStateException").doesNotContain(PERSONAL_DATA.toArray(String[]::new));
+        assertThat(logged).contains("failed: IllegalStateException");
+        assertThat(logged + disputeTraces()).doesNotContain(PERSONAL_DATA.toArray(String[]::new));
     }
 
     @Test
@@ -288,9 +298,8 @@ class DisputeApiIT {
         return EntitlementRecord.fromJson(sessions.read(SANDBOX, journeyOf(holder), Section.ENTITLEMENT).orElseThrow());
     }
 
-    private static List<String> disputeTraces(String logged) {
-        return logged.lines().filter(line -> line.contains("\"audit.authentic_source\"")
-                && line.contains("entitlement dispute")).toList();
+    private List<DisputeEvent> disputeTraces() {
+        return RecordedAudit.events(trail, DisputeEvent.class);
     }
 
     private static MockHttpServletRequestBuilder entitlement(TestHolder holder) {

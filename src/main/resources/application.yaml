@@ -152,8 +152,9 @@ issuance-portal:
     # How long the Verifier gets to answer.
     request-timeout: 5s
 
-# Audit outbox (auditoria-spring-boot-starter). Both switches off: the service behaves as without the starter. The
-# Audit API client (auditoria.client.*) comes from the environment, e.g. AUDITORIA_CLIENT_BASEURL.
+# Audit outbox (auditoria-spring-boot-starter, only in a build with the audit enabled). With the publisher off the
+# service records no audit trail. The Audit API client (auditoria.client.*) comes from the environment, e.g.
+# AUDITORIA_CLIENT_BASEURL.
 auditoria:
   source: issuance-portal
   # The first catalogue that declares the portal's events.
@@ -162,6 +163,8 @@ auditoria:
     enabled: ${AUDIT_PUBLISHER_ENABLED:false}
   dispatcher:
     enabled: ${AUDIT_DISPATCHER_ENABLED:false}
+  # true: the service does not start unless it is auditing, so a deployment never runs unaudited in silence.
+  required: ${AUDIT_REQUIRED:false}
 
 # Branding of the code email. The tenants' blocks are not Spring configuration: EmailBrandingConfiguration reads the
 # file at EMAIL_BRANDING_PATH (default classpath:email-branding.yaml; file: and classpath: work) and binds only

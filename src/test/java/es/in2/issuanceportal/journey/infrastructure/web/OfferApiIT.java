@@ -1,5 +1,8 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import es.in2.issuanceportal.RecordedAudit;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail.DisputeEvent;
 import es.in2.issuanceportal.journey.application.port.IssuanceRejectedException;
 import es.in2.issuanceportal.journey.application.port.IssuanceUnavailableException;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
@@ -7,6 +10,7 @@ import es.in2.issuanceportal.session.api.EntitlementRecord;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.util.List;
 import java.util.UUID;
@@ -20,6 +24,9 @@ class OfferApiIT extends JourneyRequestsIT {
 
     private static final String OFFERS = "/journey/offers";
     private static final String CONFIRMATION = "/journey/confirmation";
+
+    @MockitoSpyBean
+    private AuthenticSourceAuditTrail trail;
 
     private TestHolder confirmedJourney() throws Exception {
         TestHolder holder = journeyWith(requestOf("r1", EntitlementRecord.Status.AVAILABLE, "280000001"),
@@ -82,7 +89,7 @@ class OfferApiIT extends JourneyRequestsIT {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.type").value("request_not_available"));
 
-        assertThat(logged()).noneMatch(line -> line.contains("entitlement dispute"));
+        assertThat(RecordedAudit.events(trail, DisputeEvent.class)).isEmpty();
         mvc.perform(post(holder, "/entitlement/requests/r2/dispute", null)).andExpect(status().isNoContent());
     }
 

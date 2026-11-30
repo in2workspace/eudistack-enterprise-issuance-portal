@@ -65,7 +65,7 @@ class AuditSwitchedOffIT {
         }
 
         @Test
-        void context_defaultSettings_keepsTheLogTrails() {
+        void context_defaultSettings_usesTheTrailsThatRecordNothing() {
             // Arrange
             List<Class<?>> ports = List.of(JourneyAuditTrail.class, AuthenticSourceAuditTrail.class,
                     IncidentAuditTrail.class);
@@ -75,7 +75,7 @@ class AuditSwitchedOffIT {
 
             // Assert
             assertThat(trails).extracting(trail -> trail.getClass().getSimpleName()).containsExactly(
-                    "LogJourneyAuditTrail", "LogAuthenticSourceAuditTrail", "LogIncidentAuditTrail");
+                    "NoOpJourneyAuditTrail", "NoOpAuthenticSourceAuditTrail", "NoOpIncidentAuditTrail");
         }
 
         @Test

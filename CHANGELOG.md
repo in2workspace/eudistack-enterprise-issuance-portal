@@ -99,11 +99,13 @@ Revisión de la orden:
 
 - **EUD-382 — auditoría en la bandeja de salida** con `auditoria-spring-boot-starter` 0.1.0, apagada por defecto (`AUDIT_PUBLISHER_ENABLED` y `AUDIT_DISPATCHER_ENABLED`). Con el publicador encendido, el recorrido, la fuente auténtica y las incidencias dejan sus eventos en `public.audit_outbox`, con los tipos de la categoría `issuance_portal` del catálogo 2.5.0.
 - **EUD-382 — token de la API de auditoría**: con el dispatcher encendido, el portal lo pide al Verifier con su atestación de auditoría (`AUDIT_M2M_*`) y no arranca si falta alguna variable.
+- **EUD-382 — compilación con y sin la librería privada** (DT-002, AD-12): el código que usa el starter está en `src/audit` y sus tests en `src/auditTest`. Se incluye con `-PenableAudit=true` o, sin indicarlo, cuando hay token de GitHub Packages; entonces `build` ejecuta también `auditTest` y comprueba que el JAR lleva el starter y los adaptadores. Sin credenciales, el servicio compila y arranca sin auditar. `ENABLE_AUDIT` hace lo mismo en el `Dockerfile`, y el workflow `pr` compila además sin la librería.
+- **EUD-382 — `auditoria.required` (`AUDIT_REQUIRED`)**: con `true`, el servicio no arranca si el publicador está apagado. Tampoco arranca con el publicador encendido en un build sin la librería.
 
 ### Changed
 
-- **EUD-382 — trazas de auditoría según el publicador**: apagado, los loggers `audit.journey`, `audit.authentic_source` y `audit.incident` siguen como hasta ahora; encendido, los sustituye la bandeja, y un fallo al guardar el evento de un cambio deshace la operación.
-- **EUD-382 — compilación**: descargar el starter exige credenciales de lectura de GitHub Packages (`GITHUB_ACTOR` y `GITHUB_TOKEN`).
+- **EUD-382 — la auditoría deja de escribirse en el log**: se retiran los adaptadores de los loggers `audit.journey`, `audit.authentic_source` y `audit.incident`. Con el publicador encendido los eventos van a la bandeja, y un fallo al guardar el evento de un cambio deshace la operación; apagado, no se registra auditoría y el arranque lo avisa en el log.
+- **EUD-382 — credenciales**: el build con auditoría descarga el starter con permisos de lectura de GitHub Packages (`GITHUB_ACTOR` y `GITHUB_TOKEN`).
 
 ## [0.2.0] - 2026-10-27
 

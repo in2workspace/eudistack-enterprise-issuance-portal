@@ -32,15 +32,6 @@ configurations {
 
 repositories {
     mavenCentral()
-    // Audit starter (private GitHub Packages): reading it needs a token with read:packages.
-    maven {
-        name = 'GitHubPackages'
-        url = uri('https://maven.pkg.github.com/in2workspace/eudistack-platform-audit-starter')
-        credentials {
-            username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
-            password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
-        }
-    }
 }
 
 dependencies {
@@ -93,10 +84,6 @@ dependencies {
 
     // --- Caching ---
     implementation 'com.github.ben-manes.caffeine:caffeine'
-
-    // --- Audit ---
-    // Outbox of audit events towards the Audit API; publisher and dispatcher are off by default.
-    implementation 'com.eudistack:auditoria-spring-boot-starter:0.1.0'
 
     // --- Observability ---
     implementation 'io.micrometer:micrometer-tracing-bridge-otel'
@@ -221,4 +208,19 @@ tasks.named("dependencyUpdates").configure {
     rejectVersionIf {
         isNonStable(it.candidate.version)
     }
+}
+
+// --- Audit ---
+// The audit starter is private, so the service also builds and runs without it (DT-002 AD-12).
+// -PenableAudit=true|false decides; when it is not given, the presence of a token does.
+def auditToken = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+def enableAudit = findProperty('enableAudit') != null
+        ? findProperty('enableAudit').toString().toBoolean()
+        : (auditToken as boolean)
+
+if (enableAudit && !auditToken) {
+    throw new GradleException('enableAudit=true but there are no GitHub Packages credentials')
+}
+if (enableAudit) {
+    apply from: 'gradle/audit.gradle'
 }

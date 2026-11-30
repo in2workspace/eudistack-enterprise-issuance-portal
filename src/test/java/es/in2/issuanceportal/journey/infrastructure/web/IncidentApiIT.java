@@ -1,6 +1,8 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
+import es.in2.issuanceportal.journey.application.port.IncidentAuditTrail;
 import es.in2.issuanceportal.journey.application.port.IncidentDeliveryException;
 import es.in2.issuanceportal.journey.application.port.IncidentMailer;
 import es.in2.issuanceportal.journey.application.port.IncidentMessage;
@@ -22,10 +24,12 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +80,8 @@ class IncidentApiIT {
     private MeterRegistry meters;
     @MockitoBean
     private IncidentMailer mailer;
+    @MockitoSpyBean
+    private IncidentAuditTrail trail;
 
     /** The container is shared with the other integration tests, which expect no configuration. */
     @AfterEach
@@ -122,9 +128,13 @@ class IncidentApiIT {
 
         mvc.perform(post(VALID)).andExpect(status().isAccepted());
 
-        assertThat(output.getAll()).contains("audit.incident", "INCIDENT_SENT", "incident_type", "access")
-                .doesNotContain("Ana García", "ana@example.org", "600 111 222", "No puedo entrar",
-                        "Tras identificarme vuelvo al inicio.");
+        List<IncidentAuditTrail.Event> traced = RecordedAudit.events(trail, IncidentAuditTrail.Event.class);
+        assertThat(traced).singleElement().satisfies(event -> {
+            assertThat(event.outcome()).isEqualTo(IncidentAuditTrail.Outcome.SENT);
+            assertThat(event.type().code()).isEqualTo("access");
+        });
+        assertThat(output.getAll() + traced).doesNotContain("Ana García", "ana@example.org", "600 111 222",
+                "No puedo entrar", "Tras identificarme vuelvo al inicio.");
         assertThat(jdbc.sql("SELECT table_name FROM information_schema.tables "
                         + "WHERE table_schema = 'sandbox_issuance_portal' AND table_name <> 'flyway_schema_history'")
                 .query(String.class).list())
@@ -155,8 +165,12 @@ class IncidentApiIT {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.type").value("service_unavailable"));
 
-        assertThat(output.getAll()).contains("INCIDENT_FAILED", "MailSendException")
-                .doesNotContain("Ana García", "ana@example.org", "No puedo entrar");
+        List<IncidentAuditTrail.Event> traced = RecordedAudit.events(trail, IncidentAuditTrail.Event.class);
+        assertThat(traced).singleElement().satisfies(event -> {
+            assertThat(event.outcome()).isEqualTo(IncidentAuditTrail.Outcome.FAILED);
+            assertThat(event.reason()).hasValueSatisfying(reason -> assertThat(reason).contains("MailSendException"));
+        });
+        assertThat(output.getAll() + traced).doesNotContain("Ana García", "ana@example.org", "No puedo entrar");
     }
 
     @Test

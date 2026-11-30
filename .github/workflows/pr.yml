@@ -27,6 +27,22 @@ jobs:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
+  # The repository is public and the audit starter private: without credentials the service must still build.
+  # No secrets here on purpose, so an import of the starter outside src/audit fails this job.
+  public-build:
+    name: Build without the audit library
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - run: chmod +x ./gradlew
+      - run: ./gradlew build -PenableAudit=false --no-daemon
+
   license-compliance:
     uses: in2workspace/eudistack-devops-workflows/.github/workflows/common-license-gate.yml@1335d59e67ca288d91b407996a2e4bf5bb4b092b
     secrets:

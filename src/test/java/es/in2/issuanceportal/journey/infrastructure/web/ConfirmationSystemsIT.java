@@ -5,6 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import es.in2.issuanceportal.RecordedAudit;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.IssuanceOutcome;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.IssuanceRequested;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.OnboardingTicketRequested;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.TicketOutcome;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.TestHolder;
@@ -14,12 +20,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
@@ -50,7 +58,9 @@ class ConfirmationSystemsIT extends SystemIssuanceITSupport {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern CLIENT_ASSERTION = Pattern.compile("client_assertion=([^&]+)");
-    private static final Pattern PROCESS_IN_TRAIL = Pattern.compile("issuance_process_id=([0-9a-f-]{36})");
+
+    @MockitoSpyBean
+    private JourneyAuditTrail trail;
 
     @Test
     @DisplayName("EUD-277 AC-03 — the Verifier, then the Issuer, then the Wallet Unit Service, and the journey completes")
@@ -386,7 +396,8 @@ class ConfirmationSystemsIT extends SystemIssuanceITSupport {
         assertThat(stored.offerUri()).isEmpty();
         assertThat(stored.onboarding()).isEmpty();
         assertThat(requestsTo(TICKETS_PATH)).hasSize(1);
-        assertThat(logs.auditLines("ISSUANCE_REQUESTED")).singleElement().asString().contains("result=onboarding_failed");
+        assertThat(RecordedAudit.events(trail, IssuanceRequested.class)).extracting(IssuanceRequested::result)
+                .containsExactly(IssuanceOutcome.ONBOARDING_FAILED);
     }
 
     /** How a confirmation ends, for the audit trail of AC-15. */
@@ -431,21 +442,21 @@ class ConfirmationSystemsIT extends SystemIssuanceITSupport {
 
         mvc.perform(confirmation(holder));
 
-        List<String> issuance = logs.auditLines("ISSUANCE_REQUESTED");
-        assertThat(issuance).singleElement().asString().contains("result=" + outcome.result);
-        Matcher process = PROCESS_IN_TRAIL.matcher(issuance.getFirst());
-        assertThat(process.find()).isEqualTo(outcome.hasProcess);
+        List<IssuanceRequested> issuance = RecordedAudit.events(trail, IssuanceRequested.class);
+        assertThat(issuance).extracting(request -> request.result().code()).containsExactly(outcome.result);
+        Optional<UUID> process = issuance.getFirst().issuanceProcessId();
+        assertThat(process.isPresent()).isEqualTo(outcome.hasProcess);
         if (outcome.hasProcess) {
-            assertThat(UUID.fromString(process.group(1))).isEqualTo(processOf(holder));
+            assertThat(process).contains(processOf(holder));
         }
-        List<String> ticket = logs.auditLines("ONBOARDING_TICKET_REQUESTED");
+        List<OnboardingTicketRequested> ticket = RecordedAudit.events(trail, OnboardingTicketRequested.class);
         if (outcome.asksTicket) {
-            assertThat(ticket).singleElement().asString()
-                    .contains(outcome == Outcome.ISSUED ? "result=created" : "result=failed");
+            assertThat(ticket).extracting(OnboardingTicketRequested::result)
+                    .containsExactly(outcome == Outcome.ISSUED ? TicketOutcome.CREATED : TicketOutcome.FAILED);
         } else {
             assertThat(ticket).isEmpty();
         }
-        assertThat(logs.text()).doesNotContain(personalAndSecret());
+        assertThat(logs.text() + RecordedAudit.events(trail, Record.class)).doesNotContain(personalAndSecret());
         assertHolderTokenNeverSent();
     }
 

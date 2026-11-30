@@ -4,10 +4,17 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
+import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
 import es.in2.issuanceportal.journey.api.JourneyProgress;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeCheck;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeChecked;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeOutcome;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeRequested;
 import es.in2.issuanceportal.journey.domain.EmailVerification;
+import es.in2.issuanceportal.journey.domain.JourneyStep;
 import es.in2.issuanceportal.session.api.EmailRecord;
 import es.in2.issuanceportal.session.api.EmailVerificationRecord;
 import es.in2.issuanceportal.session.EntitlementRecords;
@@ -35,6 +42,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -55,6 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -89,6 +98,8 @@ class EmailVerificationApiIT {
         }
     }
 
+    @MockitoSpyBean
+    private JourneyAuditTrail trail;
     @Autowired
     private MockMvc mvc;
     @Autowired
@@ -451,8 +462,10 @@ class EmailVerificationApiIT {
         String code = RecordingEmailCodeMailer.codeOf(mailer.last());
         String hash = storedVerification(holder).codeHash();
         String everything = logs.list.stream().map(EmailVerificationApiIT::describe).collect(Collectors.joining("\n"));
-        assertThat(everything).contains("EMAIL_CODE_REQUESTED", "result=sent", "result=resend_too_soon",
-                "result=email_unavailable")
+        assertThat(RecordedAudit.events(trail, EmailCodeRequested.class)).extracting(EmailCodeRequested::result)
+                .containsExactly(EmailCodeOutcome.SENT, EmailCodeOutcome.RESEND_TOO_SOON,
+                        EmailCodeOutcome.EMAIL_UNAVAILABLE);
+        assertThat(everything + RecordedAudit.events(trail, Record.class))
                 .doesNotContain(EMAIL, EMAIL.toLowerCase(java.util.Locale.ROOT), "Elena", code, hash);
     }
 
@@ -695,8 +708,12 @@ class EmailVerificationApiIT {
         mvc.perform(check(holder, code(code))).andExpect(status().isConflict());
 
         String everything = logs.list.stream().map(EmailVerificationApiIT::describe).collect(Collectors.joining("\n"));
-        assertThat(everything).contains("EMAIL_CODE_CHECKED", "result=invalid_code", "result=verified",
-                "STEP_REACHED", "step=email_verified")
+        assertThat(RecordedAudit.events(trail, EmailCodeChecked.class)).extracting(EmailCodeChecked::result)
+                .contains(EmailCodeCheck.INVALID_CODE, EmailCodeCheck.VERIFIED);
+        assertThat(RecordedAudit.events(trail, JourneyAuditTrail.Event.class))
+                .extracting(JourneyAuditTrail.Event::kind, JourneyAuditTrail.Event::step)
+                .contains(tuple(JourneyAuditTrail.Kind.STEP_REACHED, JourneyStep.EMAIL_VERIFIED));
+        assertThat(everything + RecordedAudit.events(trail, Record.class))
                 .doesNotContain(EMAIL, EMAIL.toLowerCase(java.util.Locale.ROOT), "Elena", code, hash);
     }
 

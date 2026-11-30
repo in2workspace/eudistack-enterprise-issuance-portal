@@ -1,6 +1,12 @@
 package es.in2.issuanceportal.authenticsource.infrastructure.web;
 
+import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail.Event;
+import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail.Result;
+import es.in2.issuanceportal.authenticsource.domain.NotConfirmedReason;
+import es.in2.issuanceportal.authenticsource.domain.RequestStatus;
 import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
 import es.in2.issuanceportal.session.api.JourneySessions;
@@ -25,6 +31,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
@@ -39,6 +46,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -69,6 +77,8 @@ class EntitlementSimulatedIT {
     private JourneySessions sessions;
     @Autowired
     private HolderRefs holderRefs;
+    @MockitoSpyBean
+    private AuthenticSourceAuditTrail trail;
 
     /**
      * The JSON is a copy of cgcom's local configuration in eudistack-platform-dev
@@ -265,8 +275,10 @@ class EntitlementSimulatedIT {
         assertThat(took).isBetween(Duration.ofSeconds(10), Duration.ofSeconds(11));
         assertThat(journeyRow(journeyId)).containsEntry("state", "in_progress").containsEntry("step", "identified");
         assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.ENTITLEMENT)).isEmpty();
-        String logged = output.getOut().substring(before);
-        assertThat(logged).contains("\"result\":\"unavailable\"")
+        List<Event> traces = RecordedAudit.events(trail, Event.class);
+        assertThat(traces).singleElement().satisfies(trace ->
+                assertThat(trace.result()).isEqualTo(Result.UNAVAILABLE));
+        assertThat(output.getOut().substring(before) + traces)
                 .doesNotContain(PERSONAL_DATA.toArray(String[]::new))
                 .doesNotContain("Prueba Lenta", "Geriatrics");
     }
@@ -280,16 +292,23 @@ class EntitlementSimulatedIT {
         mvc.perform(entitlement(journeyWith(IdentifierType.COLEGIADO, "280000002"))).andExpect(status().isOk());
         mvc.perform(entitlement(journeyWith(IdentifierType.PERSONAL_ID, "00000009D"))).andExpect(status().isOk());
 
-        String logged = output.getOut().substring(before);
-        List<String> traces = logged.lines().filter(line -> line.contains("\"audit.authentic_source\"")).toList();
-        assertThat(traces).hasSize(3);
-        assertThat(traces.get(0)).contains("\"result\":\"confirmed\"", "\"identifier_type\":\"personal_id\"",
-                "\"adapter\":\"simulated\"", "\"attestation_type\":\"doctorid.sd.1\"", "\"duration_ms\":");
-        assertThat(traces.get(0)).contains("\"requests_by_status\":{\"available\":1}");
-        assertThat(traces.get(1)).contains("\"result\":\"not_confirmed\"", "\"reason\":\"no_requests\"",
-                "\"identifier_type\":\"colegiado\"", "\"requests_by_status\":{}");
-        assertThat(traces.get(2)).contains("\"reason\":\"not_found\"");
-        assertThat(logged).doesNotContain(PERSONAL_DATA.toArray(String[]::new));
+        List<Event> traces = RecordedAudit.events(trail, Event.class);
+        assertThat(traces).extracting(Event::result)
+                .containsExactly(Result.CONFIRMED, Result.NOT_CONFIRMED, Result.NOT_CONFIRMED);
+        assertThat(traces.get(0)).satisfies(trace -> {
+            assertThat(trace.identifierType().code()).isEqualTo("personal_id");
+            assertThat(trace.adapter()).isEqualTo("simulated");
+            assertThat(trace.attestationType()).isEqualTo("doctorid.sd.1");
+            assertThat(trace.duration()).isNotNull();
+            assertThat(trace.requestsByStatus()).containsExactly(entry(RequestStatus.AVAILABLE, 1));
+        });
+        assertThat(traces.get(1)).satisfies(trace -> {
+            assertThat(trace.reason()).contains(NotConfirmedReason.NO_REQUESTS);
+            assertThat(trace.identifierType().code()).isEqualTo("colegiado");
+            assertThat(trace.requestsByStatus()).isEmpty();
+        });
+        assertThat(traces.get(2).reason()).contains(NotConfirmedReason.NOT_FOUND);
+        assertThat(output.getOut().substring(before) + traces).doesNotContain(PERSONAL_DATA.toArray(String[]::new));
     }
 
     @Test
