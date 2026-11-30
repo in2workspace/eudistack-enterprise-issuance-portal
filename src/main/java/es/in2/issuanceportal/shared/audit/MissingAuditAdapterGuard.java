@@ -16,6 +16,9 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnMissingClass("es.in2.issuanceportal.shared.audit.AuditOutbox")
 class MissingAuditAdapterGuard {
 
+    private MissingAuditAdapterGuard() {
+    }
+
     @Bean
     static BeanFactoryPostProcessor missingAuditAdapter() {
         return beanFactory -> {
