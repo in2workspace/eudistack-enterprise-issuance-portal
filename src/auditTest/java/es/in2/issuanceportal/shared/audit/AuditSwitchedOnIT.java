@@ -114,10 +114,11 @@ class AuditSwitchedOnIT {
             UUID journey = UUID.randomUUID();
             JourneyAuditTrail.RequestSaved ofAnotherTenant = new JourneyAuditTrail.RequestSaved(UUID.randomUUID(),
                     journey, "r1", UUID.randomUUID(), JourneyAuditTrail.SavedOrigin.HOLDER_DECLARED, Instant.now());
+            TenantId anotherTenant = new TenantId("kpmg");
 
             // Act & Assert
             try (var _ = AuditContexts.system("sandbox", "issuance-portal", journey.toString())) {
-                assertThatThrownBy(() -> trail.append(new TenantId("kpmg"), ofAnotherTenant))
+                assertThatThrownBy(() -> trail.append(anotherTenant, ofAnotherTenant))
                         .isInstanceOf(AuditTenantMismatchException.class);
             }
             assertThat(jdbc.sql("SELECT count(*) FROM public.audit_outbox").query(Long.class).single()).isZero();
