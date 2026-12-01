@@ -10,6 +10,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.stereotype.Component;
 
+import java.util.UUID;
+
 import static es.in2.issuanceportal.shared.audit.AuditOutbox.journeyFact;
 
 /**
@@ -127,15 +129,27 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
         });
     }
 
+    /** The limit per client address refuses a check before its journey is looked at: it has its own resource. */
     @Override
     public void append(TenantId tenant, EmailCodeChecked event) {
-        AuditFact fact = journeyFact(tenant, "EmailVerificationCodeChecked", "CheckVerificationCode", event.journeyId())
-                .build();
-        outbox.stage(event.journeyId(), switch (event.result()) {
+        String eventType = "EmailVerificationCodeChecked";
+        String action = "CheckVerificationCode";
+        UUID journeyId = event.journeyId();
+        AuditFact fact = journeyId == null
+                ? AuditFact.builder(eventType).action(action).resource("email-verification:" + event.eventId())
+                        .tenant(tenant.value()).build()
+                : journeyFact(tenant, eventType, action, journeyId).build();
+        AuditDraft draft = switch (event.result()) {
             case VERIFIED -> AuditDraft.success(fact);
             case INVALID_CODE -> AuditDraft.denied(fact, "InvalidCode");
             case EXPIRED_CODE -> AuditDraft.denied(fact, "ExpiredCode");
             case TOO_MANY_ATTEMPTS -> AuditDraft.denied(fact, "TooManyAttempts");
-        });
+            case TOO_MANY_REQUESTS -> AuditDraft.denied(fact, "TooManyRequests");
+        };
+        if (journeyId == null) {
+            outbox.stage(draft);
+        } else {
+            outbox.stage(journeyId, draft);
+        }
     }
 }

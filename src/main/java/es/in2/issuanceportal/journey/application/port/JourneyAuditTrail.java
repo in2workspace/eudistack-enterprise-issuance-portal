@@ -179,7 +179,11 @@ public interface JourneyAuditTrail {
         }
     }
 
-    /** The check of a verification code (design.md section 3.5): the result only. No email, code or hash. */
+    /**
+     * The check of a verification code (design.md section 3.5): the result only. No email, code or hash.
+     * {@code journeyId} is {@code null} when the limit per client address refused the check: the journey is not
+     * looked at.
+     */
     record EmailCodeChecked(UUID eventId, UUID journeyId, EmailCodeCheck result, Instant occurredAt) {
     }
 

@@ -297,7 +297,8 @@ class OutboxJourneyAuditTrailTest {
                 "VERIFIED, SUCCESS, -",
                 "INVALID_CODE, DENIED, InvalidCode",
                 "EXPIRED_CODE, DENIED, ExpiredCode",
-                "TOO_MANY_ATTEMPTS, DENIED, TooManyAttempts"})
+                "TOO_MANY_ATTEMPTS, DENIED, TooManyAttempts",
+                "TOO_MANY_REQUESTS, DENIED, TooManyRequests"})
         void append_codeChecked_mapsItsResultWithoutDetails(JourneyAuditTrail.EmailCodeCheck check,
                                                             AuditResult result, String reason) {
             // Arrange
@@ -310,6 +311,24 @@ class OutboxJourneyAuditTrailTest {
             AuditDraft draft = requestDraft();
             assertEvent(draft, "EmailVerificationCodeChecked", "CheckVerificationCode", Map.of());
             assertOutcome(draft, result, reason);
+        }
+
+        @Test
+        void append_codeCheckRefusedWithoutAJourney_stagesItWithItsOwnResource() {
+            // Arrange
+            var event = new JourneyAuditTrail.EmailCodeChecked(UUID.randomUUID(), null,
+                    JourneyAuditTrail.EmailCodeCheck.TOO_MANY_REQUESTS, NOW);
+
+            // Act
+            trail.append(SANDBOX, event);
+
+            // Assert
+            ArgumentCaptor<AuditDraft> draft = ArgumentCaptor.forClass(AuditDraft.class);
+            verify(outbox).stage(draft.capture());
+            verifyNoMoreInteractions(outbox);
+            assertEvent(draft.getValue(), "EmailVerificationCodeChecked", "CheckVerificationCode", Map.of());
+            assertOutcome(draft.getValue(), AuditResult.DENIED, "TooManyRequests");
+            assertThat(draft.getValue().fact().resource()).isEqualTo("email-verification:" + event.eventId());
         }
     }
 }

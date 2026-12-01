@@ -17,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -178,6 +179,34 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
                 assertThat(event.type()).isEqualTo("EmailVerificationCodeRequested");
                 assertThat(event.result()).isEqualTo("Denied");
                 assertThat(event.reason()).isEqualTo("ResendTooSoon");
+            });
+        }
+
+        @Test
+        void checkCode_overTheLimitOfTheAddress_leavesARefusalOutsideAnyJourney() throws Exception {
+            // Arrange: an address of its own, since the limit is shared by the whole context.
+            TestHolder holder = TestHolder.of(SANDBOX, holderRefs);
+            RequestPostProcessor address = request -> {
+                request.setRemoteAddr("203.0.113.20");
+                return request;
+            };
+            for (int i = 0; i < 20; i++) {
+                mvc.perform(codeCheck(holder, "12ab").with(address)).andExpect(status().isBadRequest());
+            }
+
+            // Act
+            ResultActions response = mvc.perform(codeCheck(holder, "123456").with(address));
+
+            // Assert
+            response.andExpect(status().isTooManyRequests());
+            assertThat(outbox()).singleElement().satisfies(event -> {
+                assertThat(event.type()).isEqualTo("EmailVerificationCodeChecked");
+                assertThat(event.tenant()).isEqualTo("sandbox");
+                assertThat(event.result()).isEqualTo("Denied");
+                assertThat(event.reason()).isEqualTo("TooManyRequests");
+                assertThat(event.actorId()).isEqualTo(holder.ref().value());
+                assertThat(event.correlationId()).isNotBlank();
+                assertThat(event.payload().get("resource").asText()).startsWith("email-verification:");
             });
         }
 

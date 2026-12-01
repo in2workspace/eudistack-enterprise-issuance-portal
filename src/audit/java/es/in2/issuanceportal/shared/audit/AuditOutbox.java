@@ -43,6 +43,11 @@ public class AuditOutbox {
         }
     }
 
+    /** An event the current request causes outside a journey. */
+    public void stage(AuditDraft draft) {
+        insert(draft);
+    }
+
     /**
      * An event the portal itself causes, with or without a request: the holder of a request is not its actor.
      *

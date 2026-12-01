@@ -68,6 +68,20 @@ class AuditOutboxTest {
         }
 
         @Test
+        void stage_outsideAJourney_keepsTheRequestContext() {
+            // Arrange
+            AuditOutbox outbox = recordingOutbox();
+
+            // Act
+            try (var _ = AuditContexts.open(HOLDER_REQUEST)) {
+                outbox.stage(draft);
+            }
+
+            // Assert
+            assertThat(staged).containsExactly(HOLDER_REQUEST);
+        }
+
+        @Test
         void stage_publisherFails_propagatesAndLeavesTheRequestContext() {
             // Arrange
             AuditOutbox outbox = outbox(ignored -> {

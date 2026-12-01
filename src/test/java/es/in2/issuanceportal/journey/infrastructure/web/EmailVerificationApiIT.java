@@ -806,36 +806,45 @@ class EmailVerificationApiIT {
     }
 
     @Test
-    @DisplayName("AC-06 — postCode_limited_logsTheResultButNoEmailNorCode")
-    void postCode_limited_logsTheResultButNoEmailNorCode() throws Exception {
+    @DisplayName("AC-06 — postCode_limited_tracesTheResultButNoEmailNorCode")
+    void postCode_limited_tracesTheResultButNoEmailNorCode() throws Exception {
+        // Arrange
         TestHolder holder = entitledJourney();
         String code = sentCode(holder);
         writeChecks(holder, Instant.now().minusSeconds(60), 10);
 
+        // Act
         mvc.perform(check(holder, code(code))).andExpect(status().isTooManyRequests());
 
-        String everything = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
-                .collect(Collectors.joining("\n"));
-        assertThat(everything).contains("EMAIL_CODE_CHECKED", "result=too_many_requests")
+        // Assert
+        assertThat(RecordedAudit.events(trail, EmailCodeChecked.class))
+                .extracting(EmailCodeChecked::result, EmailCodeChecked::journeyId)
+                .containsExactly(tuple(EmailCodeCheck.TOO_MANY_REQUESTS, journeyOf(holder)));
+        String everything = logs.list.stream().map(EmailVerificationApiIT::describe).collect(Collectors.joining("\n"));
+        assertThat(everything + RecordedAudit.events(trail, Record.class))
                 .doesNotContain(EMAIL, code, storedVerification(holder).codeHash());
     }
 
     @Test
-    @DisplayName("AC-06 — postCode_limitedOnTheAddress_logsTheResultWithoutJourneyEmailNorCode")
-    void postCode_limitedOnTheAddress_logsTheResultWithoutJourneyEmailNorCode() throws Exception {
+    @DisplayName("AC-06 — postCode_limitedOnTheAddress_tracesTheResultWithoutJourneyEmailNorCode")
+    void postCode_limitedOnTheAddress_tracesTheResultWithoutJourneyEmailNorCode() throws Exception {
+        // Arrange
         TestHolder holder = entitledJourney();
         String code = sentCode(holder);
         for (int i = 0; i < 20; i++) {
             mvc.perform(check(holder, code("12ab"))).andExpect(status().isBadRequest());
         }
-        logs.list.clear();
 
+        // Act
         mvc.perform(check(holder, code(code))).andExpect(status().isTooManyRequests());
 
-        String everything = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
-                .collect(Collectors.joining("\n"));
-        assertThat(everything).contains("EMAIL_CODE_CHECKED", "result=too_many_requests", "journey_id=null",
-                        "tenant=sandbox", "occurred_at=")
+        // Assert
+        assertThat(RecordedAudit.events(trail, EmailCodeChecked.class))
+                .extracting(EmailCodeChecked::result, EmailCodeChecked::journeyId)
+                .containsExactly(tuple(EmailCodeCheck.TOO_MANY_REQUESTS, null));
+        assertThat(RecordedAudit.events(trail, TenantId.class)).containsOnly(SANDBOX);
+        String everything = logs.list.stream().map(EmailVerificationApiIT::describe).collect(Collectors.joining("\n"));
+        assertThat(everything + RecordedAudit.events(trail, Record.class))
                 .doesNotContain(EMAIL, code, storedVerification(holder).codeHash());
     }
 

@@ -87,9 +87,13 @@ abstract class JourneyFlowITSupport extends SystemIssuanceITSupport {
     }
 
     ResultActions checkCode(TestHolder holder, String code) throws Exception {
-        return mvc.perform(call(holder, "/journey/email-verification/code")
+        return mvc.perform(codeCheck(holder, code));
+    }
+
+    static MockHttpServletRequestBuilder codeCheck(TestHolder holder, String code) {
+        return call(holder, "/journey/email-verification/code")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"code\":\"" + code + "\"}"));
+                .content("{\"code\":\"" + code + "\"}");
     }
 
     /** An incident is sent before signing in: without a token. */
