@@ -33,7 +33,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
     /** An expiry is the portal's own doing, also when it is found while serving the holder. */
     @Override
     public void append(TenantId tenant, Event event) {
-        AuditDraft draft = AuditDraft.success(factOf(event));
+        AuditDraft draft = AuditDraft.success(factOf(tenant, event));
         boolean expiry = event.endCause().filter(cause -> cause == EndCause.EXPIRED).isPresent()
                 || event.withdrawalReason().filter(reason -> reason == WithdrawalReason.EXPIRED).isPresent();
         if (expiry) {
@@ -43,31 +43,31 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
         }
     }
 
-    private static AuditFact factOf(Event event) {
+    private static AuditFact factOf(TenantId tenant, Event event) {
         return switch (event.kind()) {
-            case STARTED -> progress("JourneyStarted", "StartJourney", event)
+            case STARTED -> progress(tenant, "JourneyStarted", "StartJourney", event)
                     .detail("identification_method", event.identificationMethod().orElse(null))
                     .build();
-            case STEP_REACHED -> progress("JourneyStepReached", "ReachStep", event).build();
-            case COMPLETED -> progress("JourneyCompleted", "CompleteJourney", event).build();
-            case WITHDRAWN -> progress("JourneyWithdrawn", "WithdrawJourney", event)
+            case STEP_REACHED -> progress(tenant, "JourneyStepReached", "ReachStep", event).build();
+            case COMPLETED -> progress(tenant, "JourneyCompleted", "CompleteJourney", event).build();
+            case WITHDRAWN -> progress(tenant, "JourneyWithdrawn", "WithdrawJourney", event)
                     .detail("withdrawal_reason", event.withdrawalReason().map(WithdrawalReason::code).orElse(null))
                     .build();
-            case ENDED -> journeyFact("JourneyEnded", "EndJourney", event.journeyId())
+            case ENDED -> journeyFact(tenant, "JourneyEnded", "EndJourney", event.journeyId())
                     .detail("end_cause", event.endCause().map(EndCause::code).orElse(null))
                     .build();
         };
     }
 
-    private static AuditFact.Builder progress(String eventType, String action, Event event) {
-        return journeyFact(eventType, action, event.journeyId())
+    private static AuditFact.Builder progress(TenantId tenant, String eventType, String action, Event event) {
+        return journeyFact(tenant, eventType, action, event.journeyId())
                 .detail(STEP, event.step().code())
                 .detail(STATE, event.state().code());
     }
 
     @Override
     public void append(TenantId tenant, IssuanceRequested event) {
-        AuditFact fact = journeyFact("PortalIssuanceRequested", "RequestIssuance", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "PortalIssuanceRequested", "RequestIssuance", event.journeyId())
                 .detail(REQUEST_ID, event.requestId())
                 .detail(PROCESS_ID, event.issuanceProcessId().orElse(null))
                 .build();
@@ -82,7 +82,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
 
     @Override
     public void append(TenantId tenant, OfferRenewalRequested event) {
-        AuditFact fact = journeyFact("OfferRenewalRequested", "RenewOffer", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "OfferRenewalRequested", "RenewOffer", event.journeyId())
                 .detail(REQUEST_ID, event.requestId())
                 .detail(PROCESS_ID, event.issuanceProcessId())
                 .build();
@@ -97,7 +97,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
     @Override
     public void append(TenantId tenant, RequestSaved event) {
         outbox.stage(event.journeyId(), AuditDraft.success(
-                journeyFact("IssuanceRequestSaved", "SaveRequest", event.journeyId())
+                journeyFact(tenant, "IssuanceRequestSaved", "SaveRequest", event.journeyId())
                         .detail(REQUEST_ID, event.requestId())
                         .detail(PROCESS_ID, event.issuanceProcessId())
                         .detail("origin", event.origin().code())
@@ -106,7 +106,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
 
     @Override
     public void append(TenantId tenant, OnboardingTicketRequested event) {
-        AuditFact fact = journeyFact("OnboardingTicketRequested", "RequestOnboardingTicket", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "OnboardingTicketRequested", "RequestOnboardingTicket", event.journeyId())
                 .build();
         outbox.stage(event.journeyId(), switch (event.result()) {
             case CREATED -> AuditDraft.success(fact);
@@ -116,7 +116,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
 
     @Override
     public void append(TenantId tenant, EmailCodeRequested event) {
-        AuditFact fact = journeyFact("EmailVerificationCodeRequested", "SendVerificationCode", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "EmailVerificationCodeRequested", "SendVerificationCode", event.journeyId())
                 .build();
         outbox.stage(event.journeyId(), switch (event.result()) {
             case SENT -> AuditDraft.success(fact);
@@ -129,7 +129,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
 
     @Override
     public void append(TenantId tenant, EmailCodeChecked event) {
-        AuditFact fact = journeyFact("EmailVerificationCodeChecked", "CheckVerificationCode", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "EmailVerificationCodeChecked", "CheckVerificationCode", event.journeyId())
                 .build();
         outbox.stage(event.journeyId(), switch (event.result()) {
             case VERIFIED -> AuditDraft.success(fact);

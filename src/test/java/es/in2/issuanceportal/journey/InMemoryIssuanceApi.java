@@ -6,6 +6,8 @@ import es.in2.issuanceportal.journey.application.port.IssuanceRequest;
 import es.in2.issuanceportal.journey.application.port.IssuanceResult;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,6 +35,7 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
     private int renewed;
     private boolean notRenewable;
     private RuntimeException renewalFailure;
+    private boolean askedInTransaction;
 
     public InMemoryIssuanceApi(Clock clock) {
         this.clock = clock;
@@ -50,6 +53,7 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
 
     @Override
     public synchronized IssuanceResult issue(TenantId tenant, UUID idempotencyKey, IssuanceRequest request) {
+        askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         calls.add(new Call(tenant, idempotencyKey, request));
         if (failure != null) {
             throw failure;
@@ -71,6 +75,7 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
 
     @Override
     public synchronized IssuanceResult renewOffer(TenantId tenant, UUID processId) {
+        askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         renewals.add(processId);
         if (renewalFailure != null) {
             throw renewalFailure;
@@ -94,5 +99,10 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
     /** The processes created: one per idempotency key. */
     public synchronized int processes() {
         return issued.size();
+    }
+
+    /** Whether any call arrived with a database transaction open on its thread. */
+    public synchronized boolean askedInTransaction() {
+        return askedInTransaction;
     }
 }

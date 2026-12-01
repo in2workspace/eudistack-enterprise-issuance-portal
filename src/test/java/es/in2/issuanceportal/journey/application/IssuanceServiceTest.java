@@ -543,6 +543,8 @@ class IssuanceServiceTest {
         Journey stored = journeys.findById(CGCOM, journeyOf(holder)).orElseThrow();
         assertThat(stored.state()).isEqualTo(JourneyState.COMPLETED);
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).hasSize(1);
+        // EC-04: the one that recorded the process traces the request; the other created nothing.
+        assertThat(trail.issuanceRequests()).hasSize(1);
     }
 
     @Test

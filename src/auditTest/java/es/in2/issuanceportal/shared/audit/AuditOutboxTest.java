@@ -32,7 +32,7 @@ class AuditOutboxTest {
     private final ThreadLocalAuditContextAccessor contexts = new ThreadLocalAuditContextAccessor();
     private final List<AuditContext> staged = new ArrayList<>();
     private final AuditDraft draft = AuditDraft.success(
-            AuditOutbox.journeyFact("JourneyStepReached", "ReachStep", JOURNEY).build());
+            AuditOutbox.journeyFact(SANDBOX, "JourneyStepReached", "ReachStep", JOURNEY).build());
     private AuditoriaProperties properties;
 
     @BeforeEach
@@ -131,10 +131,12 @@ class AuditOutboxTest {
             UUID journey = UUID.randomUUID();
 
             // Act
-            AuditFact fact = AuditOutbox.journeyFact("JourneyCompleted", "CompleteJourney", journey).build();
+            AuditFact fact = AuditOutbox.journeyFact(SANDBOX, "JourneyCompleted", "CompleteJourney", journey)
+                    .build();
 
             // Assert
             assertThat(fact.resource()).isEqualTo("journey:" + journey);
+            assertThat(fact.tenant()).isEqualTo("sandbox");
         }
     }
 }

@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The holder's confirmation of one request: requests its issuance as a system and hands the offer back
@@ -187,11 +188,20 @@ public class IssuanceService {
         boolean ticketNeeded = prepared.onboarding().enabled();
         OnboardingTicket ticket = ticketNeeded
                 ? requestTicket(tenant, journeyId, prepared.onboarding(), prepared.request().email(), issued) : null;
-        trace(tenant, journeyId, requestId, ticketNeeded && ticket == null
-                ? JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED : JourneyAuditTrail.IssuanceOutcome.ISSUED,
-                issued.processId());
-        Optional<Offer> offer = Objects.requireNonNull(transactions.execute(status -> finish(tenant,
-                journeyId, prepared, issued, ticketNeeded, ticket)));
+        JourneyAuditTrail.IssuanceOutcome outcome = ticketNeeded && ticket == null
+                ? JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED : JourneyAuditTrail.IssuanceOutcome.ISSUED;
+        AtomicBoolean repeated = new AtomicBoolean();
+        Optional<Offer> offer;
+        try {
+            offer = Objects.requireNonNull(transactions.execute(status -> finish(tenant, journeyId, prepared, issued,
+                    ticketNeeded, ticket, repeated)));
+        } finally {
+            // Also when the journey closed meanwhile. A confirmation that found the process already recorded by a
+            // parallel one created nothing: that one traces the request (EC-04).
+            if (!repeated.get()) {
+                trace(tenant, journeyId, requestId, outcome, issued.processId());
+            }
+        }
         // The process is kept, the offer is not given: without the ticket the holder could not use it in the wallet.
         return offer.orElseThrow(() -> new ProblemException(ProblemCode.ONBOARDING_UNAVAILABLE));
     }
@@ -515,10 +525,13 @@ public class IssuanceService {
      *
      * @param ticketNeeded whether the tenant uses onboarding tickets
      * @param ticket       {@code null} when the tenant has no onboarding or the ticket was not created
+     * @param repeated     set when a parallel confirmation had recorded the process
      * @return the offer to give, or empty when the ticket was needed and not created
      */
+    // Each argument is a different step of the issuance: a record would only rename them.
+    @SuppressWarnings("java:S107")
     private Optional<Offer> finish(TenantId tenant, UUID journeyId, Prepared prepared, IssuanceResult issued,
-                                   boolean ticketNeeded, OnboardingTicket ticket) {
+                                   boolean ticketNeeded, OnboardingTicket ticket, AtomicBoolean repeated) {
         Journey journey = lock(tenant, journeyId);
         if (!journey.isActive()) {
             // Withdrawn, ended or expired while the Issuer was asked. The process it created stays unused.
@@ -528,6 +541,7 @@ public class IssuanceService {
         boolean recorded = issuances.findByJourney(tenant, journeyId).stream()
                 .anyMatch(process -> process.requestId().equals(prepared.requestId()));
         if (recorded) {
+            repeated.set(true);
             return Optional.of(storedOffer(tenant, journeyId, prepared.requestId()));
         }
         Instant now = clock.instant();

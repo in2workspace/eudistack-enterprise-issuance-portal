@@ -1,14 +1,17 @@
 package es.in2.issuanceportal.shared.audit;
 
 import com.eudistack.auditoria.application.AuditPublisher;
+import com.eudistack.auditoria.context.AuditContexts;
 import com.eudistack.auditoria.domain.AuditDraft;
 import com.eudistack.auditoria.domain.AuditFact;
+import com.eudistack.auditoria.domain.AuditTenantMismatchException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import es.in2.issuanceportal.TestcontainersConfiguration;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
 import es.in2.issuanceportal.journey.infrastructure.systemtoken.MachineCredentialFixture;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
@@ -35,7 +38,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
@@ -43,6 +48,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -73,6 +79,8 @@ class AuditSwitchedOnIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
+    private JourneyAuditTrail trail;
+    @Autowired
     private JdbcClient jdbc;
     @Autowired
     private HolderRefs holderRefs;
@@ -94,6 +102,26 @@ class AuditSwitchedOnIT {
     @AfterAll
     static void stopPlatform() {
         PLATFORM.stop();
+    }
+
+    @Nested
+    @DisplayName("AC-01 — the tenant of the operation")
+    class TenantOfTheOperation {
+
+        @Test
+        void append_tenantOtherThanTheOneActing_isRefusedAndStagesNothing() {
+            // Arrange
+            UUID journey = UUID.randomUUID();
+            JourneyAuditTrail.RequestSaved ofAnotherTenant = new JourneyAuditTrail.RequestSaved(UUID.randomUUID(),
+                    journey, "r1", UUID.randomUUID(), JourneyAuditTrail.SavedOrigin.HOLDER_DECLARED, Instant.now());
+
+            // Act & Assert
+            try (var _ = AuditContexts.system("sandbox", "issuance-portal", journey.toString())) {
+                assertThatThrownBy(() -> trail.append(new TenantId("kpmg"), ofAnotherTenant))
+                        .isInstanceOf(AuditTenantMismatchException.class);
+            }
+            assertThat(jdbc.sql("SELECT count(*) FROM public.audit_outbox").query(Long.class).single()).isZero();
+        }
     }
 
     @Nested

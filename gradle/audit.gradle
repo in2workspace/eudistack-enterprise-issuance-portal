@@ -2,13 +2,22 @@
 // starter lives here, in src/audit and in src/auditTest, so a build without credentials never sees it.
 
 repositories {
-    // Audit starter (private GitHub Packages): reading it needs a token with read:packages.
-    maven {
-        name = 'GitHubPackages'
-        url = uri('https://maven.pkg.github.com/in2workspace/eudistack-platform-audit-starter')
-        credentials {
-            username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
-            password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+    // Audit starter (private GitHub Packages): reading it needs a token with read:packages. Exclusive both ways:
+    // com.eudistack is only asked here, so a public package of the same name is never taken, and nothing else is,
+    // so the token is not sent for other dependencies.
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'GitHubPackages'
+                url = uri('https://maven.pkg.github.com/in2workspace/eudistack-platform-audit-starter')
+                credentials {
+                    username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
+                    password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+                }
+            }
+        }
+        filter {
+            includeGroup 'com.eudistack'
         }
     }
 }

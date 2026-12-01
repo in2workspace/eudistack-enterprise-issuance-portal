@@ -93,7 +93,7 @@ Revisión de la orden:
 - Un elemento vacío en la traducción de la configuración (`"mapping": [null]`) es una configuración no válida (503 `config_unavailable`, con el campo en el log), no un error 500.
 - La respuesta de `POST /entitlement` y los documentos JSON de la configuración y de las secciones `identity` y `entitlement` no muestran datos personales, direcciones ni secretos en su representación de texto.
 
-## [0.3.0] - 2026-11-26
+## [0.3.0] - 2026-12-01
 
 ### Added
 
@@ -105,6 +105,7 @@ Revisión de la orden:
 ### Changed
 
 - **EUD-382 — la auditoría deja de escribirse en el log**: se retiran los adaptadores de los loggers `audit.journey`, `audit.authentic_source` y `audit.incident`. Con el publicador encendido los eventos van a la bandeja, y un fallo al guardar el evento de un cambio deshace la operación; apagado, no se registra auditoría y el arranque lo avisa en el log.
+- **EUD-382 — una petición de emisión por proceso**: de dos confirmaciones simultáneas de la misma solicitud, solo la que registra el proceso deja `PortalIssuanceRequested`.
 - **EUD-382 — credenciales**: el build con auditoría descarga el starter con permisos de lectura de GitHub Packages (`GITHUB_ACTOR` y `GITHUB_TOKEN`).
 
 ## [0.2.0] - 2026-10-27

@@ -27,9 +27,13 @@ public class AuditOutbox {
     private final TransactionOperations transactions;
     private final AuditoriaProperties properties;
 
-    /** An event about a journey, whose id is its resource. */
-    public static AuditFact.Builder journeyFact(String eventType, String action, UUID journeyId) {
-        return AuditFact.builder(eventType).action(action).resource("journey:" + journeyId);
+    /**
+     * An event about a journey, whose id is its resource.
+     *
+     * @param tenant the tenant of the operation: the starter refuses to stage the event under another one
+     */
+    public static AuditFact.Builder journeyFact(TenantId tenant, String eventType, String action, UUID journeyId) {
+        return AuditFact.builder(eventType).action(action).resource("journey:" + journeyId).tenant(tenant.value());
     }
 
     /** An event the current request causes: its actor, and the journey as the operation it belongs to. */

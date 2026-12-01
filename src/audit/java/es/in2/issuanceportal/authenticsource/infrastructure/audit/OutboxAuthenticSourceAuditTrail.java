@@ -31,7 +31,7 @@ class OutboxAuthenticSourceAuditTrail implements AuthenticSourceAuditTrail {
 
     @Override
     public void append(TenantId tenant, Event event) {
-        AuditFact fact = journeyFact("EntitlementChecked", "CheckEntitlement", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "EntitlementChecked", "CheckEntitlement", event.journeyId())
                 .detail(ATTESTATION_TYPE, event.attestationType())
                 .detail(ADAPTER, event.adapter())
                 .detail("identifier_type", event.identifierType().code())
@@ -54,7 +54,7 @@ class OutboxAuthenticSourceAuditTrail implements AuthenticSourceAuditTrail {
 
     @Override
     public void appendDispute(TenantId tenant, DisputeEvent event) {
-        AuditFact fact = journeyFact("RequestDataDisputed", "DisputeRequestData", event.journeyId())
+        AuditFact fact = journeyFact(tenant, "RequestDataDisputed", "DisputeRequestData", event.journeyId())
                 .detail("request_id", event.requestId())
                 .detail(ATTESTATION_TYPE, event.attestationType())
                 .detail(ADAPTER, event.adapter())

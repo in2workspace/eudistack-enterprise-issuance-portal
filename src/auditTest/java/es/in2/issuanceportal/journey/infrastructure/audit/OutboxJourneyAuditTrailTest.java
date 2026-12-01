@@ -57,6 +57,7 @@ class OutboxJourneyAuditTrailTest {
     }
 
     private static void assertEvent(AuditDraft draft, String eventType, String action, Map<String, Object> details) {
+        assertThat(draft.fact().tenant()).isEqualTo(SANDBOX.value());
         assertThat(draft.fact().eventType()).isEqualTo(eventType);
         assertThat(draft.fact().action()).isEqualTo(action);
         assertThat(draft.fact().details()).containsExactlyInAnyOrderEntriesOf(details);

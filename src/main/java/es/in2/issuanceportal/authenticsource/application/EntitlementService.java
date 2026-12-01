@@ -533,8 +533,8 @@ public class EntitlementService implements AutoCloseable {
     }
 
     /**
-     * The entitlement, the step and the check's trace commit together: a journey never reaches the step without its
-     * data. The trace goes first, so a log keeps what the source answered when the writes fail.
+     * The entitlement, the step and the check's audit event commit together or not at all: a journey never reaches
+     * the step without its data.
      *
      * @param searchedBy the identity's identifier type, {@code null} when the attestation type has no source
      */

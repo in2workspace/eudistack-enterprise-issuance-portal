@@ -371,6 +371,28 @@ class ConfirmationApiIT {
     }
 
     @Test
+    @DisplayName("EC-03 — postConfirmation_issueRenewalAndTicket_areAskedOutsideAnyTransaction")
+    void postConfirmation_issueRenewalAndTicket_areAskedOutsideAnyTransaction() throws Exception {
+        // Arrange
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.REJECTED);
+        String body = "{\"email\":\"" + EMAIL + "\"}";
+
+        // Act: the first confirmation issues and fails at the ticket; the second renews and gets it
+        mvc.perform(confirmation(holder, body)).andExpect(status().isServiceUnavailable());
+        tickets.recover();
+        mvc.perform(confirmation(holder, body)).andExpect(status().isOk());
+
+        // Assert
+        assertThat(issuer.api().calls()).hasSize(1);
+        assertThat(issuer.api().renewals()).hasSize(1);
+        assertThat(tickets.calls()).hasSize(2);
+        assertThat(issuer.api().askedInTransaction()).isFalse();
+        assertThat(tickets.askedInTransaction()).isFalse();
+    }
+
+    @Test
     @DisplayName("NFR-3 — postConfirmation_ticketSuccessAndFailure_leaveNoAddressOrPersonalDataInLogs")
     void postConfirmation_ticketSuccessAndFailure_leaveNoAddressOrPersonalDataInLogs() throws Exception {
         configure(CONFIG_WITH_ONBOARDING);
@@ -894,6 +916,10 @@ class ConfirmationApiIT {
         assertThat(issuer.api().processes()).isEqualTo(1);
         assertThat(jdbc.sql("SELECT count(*) FROM \"sandbox_issuance_portal\".journey_issuance WHERE journey_id = :id")
                 .param("id", journeyOf(holder)).query(Long.class).single()).isEqualTo(1L);
+
+        assertThat(issuanceResults()).containsExactly(IssuanceOutcome.ISSUED);
+        assertThat(RecordedAudit.events(trail, JourneyAuditTrail.Event.class))
+                .filteredOn(event -> event.kind() == JourneyAuditTrail.Kind.COMPLETED).hasSize(1);
 
         // A duplicate that arrives later finds the address delivered still working: the offer keeps serving.
         mvc.perform(confirmationOf(holder, "r1"))

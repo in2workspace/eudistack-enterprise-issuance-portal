@@ -67,6 +67,7 @@ class OutboxAuthenticSourceAuditTrailTest {
 
             // Assert
             AuditDraft draft = draft();
+            assertThat(draft.fact().tenant()).isEqualTo("cgcom");
             assertThat(draft.fact().eventType()).isEqualTo("EntitlementChecked");
             assertThat(draft.fact().action()).isEqualTo("CheckEntitlement");
             assertThat(draft.fact().resource()).isEqualTo("journey:" + journeyId);
@@ -115,6 +116,7 @@ class OutboxAuthenticSourceAuditTrailTest {
 
             // Assert
             AuditDraft draft = draft();
+            assertThat(draft.fact().tenant()).isEqualTo("cgcom");
             assertThat(draft.fact().eventType()).isEqualTo("RequestDataDisputed");
             assertThat(draft.fact().action()).isEqualTo("DisputeRequestData");
             assertThat(draft.fact().details()).isEqualTo(Map.of("request_id", "r1",
