@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-01
+
 ### Added
 
 - **EUD-375 — límite de comprobaciones del código del correo**:
