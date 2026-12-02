@@ -153,7 +153,7 @@ public final class IssuancePortalCatalogue {
         try {
             UUID.fromString(text);
             return true;
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException _) {
             return false;
         }
     }
