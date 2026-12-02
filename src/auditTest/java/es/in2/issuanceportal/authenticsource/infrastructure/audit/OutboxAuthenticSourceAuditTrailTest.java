@@ -7,6 +7,7 @@ import es.in2.issuanceportal.authenticsource.domain.IdentifierType;
 import es.in2.issuanceportal.authenticsource.domain.NotConfirmedReason;
 import es.in2.issuanceportal.authenticsource.domain.RequestStatus;
 import es.in2.issuanceportal.shared.audit.AuditOutbox;
+import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -37,6 +38,7 @@ class OutboxAuthenticSourceAuditTrailTest {
     private AuditDraft draft() {
         ArgumentCaptor<AuditDraft> draft = ArgumentCaptor.forClass(AuditDraft.class);
         verify(outbox).stage(eq(journeyId), draft.capture());
+        IssuancePortalCatalogue.assertConforms(draft.getValue());
         return draft.getValue();
     }
 

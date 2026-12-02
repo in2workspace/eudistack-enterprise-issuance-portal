@@ -6,7 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Added
+
+- **EUD-382 — auditoría en la bandeja de salida** con `auditoria-spring-boot-starter` 0.1.0, apagada por defecto (`AUDIT_PUBLISHER_ENABLED` y `AUDIT_DISPATCHER_ENABLED`). Con el publicador encendido, el recorrido, la fuente auténtica y las incidencias dejan sus eventos en `public.audit_outbox`, con los tipos de la categoría `issuance_portal` del catálogo 2.5.0. Una comprobación del código rechazada por el límite por IP (EUD-375) no tiene recorrido: el recurso de su evento es `email-verification:<id>`.
+- **EUD-382 — token de la API de auditoría**: con el dispatcher encendido, el portal lo pide al Verifier con su atestación de auditoría (`AUDIT_M2M_*`) y no arranca si falta alguna variable.
+- **EUD-382 — compilación con y sin la librería privada** (DT-002, AD-12): el código que usa el starter está en `src/audit` y sus tests en `src/auditTest`. Se incluye con `-PenableAudit=true` o, sin indicarlo, cuando hay token de GitHub Packages; entonces `build` ejecuta también `auditTest` y comprueba que el JAR lleva el starter y los adaptadores. Sin credenciales, el servicio compila y arranca sin auditar. `ENABLE_AUDIT` hace lo mismo en el `Dockerfile`, y el workflow `pr` compila además sin la librería.
+- **EUD-382 — `auditoria.required` (`AUDIT_REQUIRED`)**: con `true`, el servicio no arranca si el publicador está apagado. Tampoco arranca con el publicador encendido en un build sin la librería.
 
 - **EUD-375 — límite de comprobaciones del código del correo**:
   - `POST /journey/email-verification/code` admite como mucho 20 comprobaciones por IP y hora, contadas antes de mirar el código o el recorrido (también un código mal formado o sin código pendiente), y 10 por recorrido y hora, contadas tras confirmar que hay un código pendiente y antes de compararlo. Por encima, 429 `too_many_requests` con `Retry-After` (de 1 a 3600 s) hasta que la comprobación más antigua de la ventana cumple la hora, sin gastar intentos del código.
@@ -68,6 +75,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **EUD-382 — la auditoría deja de escribirse en el log**: se retiran los adaptadores de los loggers `audit.journey`, `audit.authentic_source` y `audit.incident`. Con el publicador encendido los eventos van a la bandeja, y un fallo al guardar el evento de un cambio deshace la operación; apagado, no se registra auditoría y el arranque lo avisa en el log.
+- **EUD-382 — una petición de emisión por proceso**: de dos confirmaciones simultáneas de la misma solicitud, solo la que registra el proceso deja `PortalIssuanceRequested`.
+- **EUD-382 — credenciales**: el build con auditoría descarga el starter con permisos de lectura de GitHub Packages (`GITHUB_ACTOR` y `GITHUB_TOKEN`).
+
 - **EUD-359**: el código del correo solo se puede pedir antes de la primera confirmación, y sirve para todas las solicitudes. `SystemTokenProvider` pasa a `shared.systemtoken`. Las secciones `entitlement` e `issuance` cambian de forma: los recorridos en curso durante el despliegue acaban en `step_not_allowed`. `journey_closed` queda para los recorridos terminados.
 
 - **EUD-314**: el tipo de identificador `dni` pasa a `personal_id` (DNI, NIE o pasaporte), también en `identifier_types` de `authentic_source` y en los registros del adaptador simulado.
@@ -97,21 +108,6 @@ Revisión de la orden:
 - Una entrada de `authentic_source` con una clave distinta de `attestation_type` (por ejemplo, una errata) es una configuración no válida (503 `config_unavailable`, con el campo en el log). Antes dejaba el tipo sin fuente y se confirmaba a cualquier titular. Cada confirmación sin fuente deja un aviso en el log con el tenant y el tipo de atestación.
 - Un elemento vacío en la traducción de la configuración (`"mapping": [null]`) es una configuración no válida (503 `config_unavailable`, con el campo en el log), no un error 500.
 - La respuesta de `POST /entitlement` y los documentos JSON de la configuración y de las secciones `identity` y `entitlement` no muestran datos personales, direcciones ni secretos en su representación de texto.
-
-## [0.3.0] - 2026-12-01
-
-### Added
-
-- **EUD-382 — auditoría en la bandeja de salida** con `auditoria-spring-boot-starter` 0.1.0, apagada por defecto (`AUDIT_PUBLISHER_ENABLED` y `AUDIT_DISPATCHER_ENABLED`). Con el publicador encendido, el recorrido, la fuente auténtica y las incidencias dejan sus eventos en `public.audit_outbox`, con los tipos de la categoría `issuance_portal` del catálogo 2.5.0. Una comprobación del código rechazada por el límite por IP (EUD-375) no tiene recorrido: el recurso de su evento es `email-verification:<id>`.
-- **EUD-382 — token de la API de auditoría**: con el dispatcher encendido, el portal lo pide al Verifier con su atestación de auditoría (`AUDIT_M2M_*`) y no arranca si falta alguna variable.
-- **EUD-382 — compilación con y sin la librería privada** (DT-002, AD-12): el código que usa el starter está en `src/audit` y sus tests en `src/auditTest`. Se incluye con `-PenableAudit=true` o, sin indicarlo, cuando hay token de GitHub Packages; entonces `build` ejecuta también `auditTest` y comprueba que el JAR lleva el starter y los adaptadores. Sin credenciales, el servicio compila y arranca sin auditar. `ENABLE_AUDIT` hace lo mismo en el `Dockerfile`, y el workflow `pr` compila además sin la librería.
-- **EUD-382 — `auditoria.required` (`AUDIT_REQUIRED`)**: con `true`, el servicio no arranca si el publicador está apagado. Tampoco arranca con el publicador encendido en un build sin la librería.
-
-### Changed
-
-- **EUD-382 — la auditoría deja de escribirse en el log**: se retiran los adaptadores de los loggers `audit.journey`, `audit.authentic_source` y `audit.incident`. Con el publicador encendido los eventos van a la bandeja, y un fallo al guardar el evento de un cambio deshace la operación; apagado, no se registra auditoría y el arranque lo avisa en el log.
-- **EUD-382 — una petición de emisión por proceso**: de dos confirmaciones simultáneas de la misma solicitud, solo la que registra el proceso deja `PortalIssuanceRequested`.
-- **EUD-382 — credenciales**: el build con auditoría descarga el starter con permisos de lectura de GitHub Packages (`GITHUB_ACTOR` y `GITHUB_TOKEN`).
 
 ## [0.2.0] - 2026-10-27
 

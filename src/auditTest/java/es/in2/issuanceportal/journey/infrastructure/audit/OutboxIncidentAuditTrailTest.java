@@ -5,6 +5,7 @@ import com.eudistack.auditoria.domain.AuditResult;
 import es.in2.issuanceportal.journey.application.port.IncidentAuditTrail;
 import es.in2.issuanceportal.journey.domain.incident.IncidentType;
 import es.in2.issuanceportal.shared.audit.AuditOutbox;
+import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -39,6 +40,7 @@ class OutboxIncidentAuditTrailTest {
     private AuditDraft systemDraft() {
         ArgumentCaptor<AuditDraft> draft = ArgumentCaptor.forClass(AuditDraft.class);
         verify(outbox).stageAsSystem(eq(SANDBOX), isNull(), draft.capture());
+        IssuancePortalCatalogue.assertConforms(draft.getValue());
         return draft.getValue();
     }
 

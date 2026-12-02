@@ -7,6 +7,7 @@ FROM docker.io/gradle:9.7.1-jdk25 AS build
 ARG SKIP_TESTS=false
 # Audit (build stage only). The credentials download the private audit starter from GitHub Packages. ENABLE_AUDIT
 # true or false decides whether the image carries the audit; left empty, it does when there is a token.
+# The token is a build argument until the shared workflows (EUD-390) pass it as a BuildKit secret (SEC-17, SEC-31).
 ARG ENABLE_AUDIT
 ARG GITHUB_ACTOR
 ARG GITHUB_TOKEN

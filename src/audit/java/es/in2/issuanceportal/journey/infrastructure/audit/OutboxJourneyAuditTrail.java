@@ -48,7 +48,9 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
     private static AuditFact factOf(TenantId tenant, Event event) {
         return switch (event.kind()) {
             case STARTED -> progress(tenant, "JourneyStarted", "StartJourney", event)
-                    .detail("identification_method", event.identificationMethod().orElse(null))
+                    .detail("identification_method", event.identificationMethod().orElseThrow(
+                            () -> new IllegalStateException("JourneyStarted needs the identification method of the journey: "
+                                    + "the audit catalogue requires it")))
                     .build();
             case STEP_REACHED -> progress(tenant, "JourneyStepReached", "ReachStep", event).build();
             case COMPLETED -> progress(tenant, "JourneyCompleted", "CompleteJourney", event).build();

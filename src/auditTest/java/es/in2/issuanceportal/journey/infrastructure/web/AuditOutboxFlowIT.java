@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
+import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,6 +77,7 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
     @AfterEach
     void restoreOutbox() {
         jdbc.sql("DROP TRIGGER IF EXISTS reject_event ON public.audit_outbox").update();
+        jdbc.sql("DROP TRIGGER IF EXISTS reject_at_commit ON public.audit_outbox").update();
     }
 
     @Nested
@@ -355,6 +357,38 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
         }
 
         @Test
+        void openJourney_outboxFailsAtCommitWithTheEventQueued_undoesTheJourneyAndItsEvent() throws Exception {
+            // Arrange
+            TestHolder holder = TestHolder.of(SANDBOX, holderRefs);
+            rejectAtCommit("JourneyStarted");
+
+            // Act
+            ResultActions response = open(holder);
+
+            // Assert
+            response.andExpect(status().is5xxServerError());
+            assertThat(sessions.journeyOf(SANDBOX, holder.ref())).isEmpty();
+            assertThat(outbox()).isEmpty();
+        }
+
+        @Test
+        void confirmation_outboxFailsAtCommitWithTheCompletionQueued_undoesTheJourneyChangeAndItsEvent()
+                throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            rejectAtCommit("JourneyCompleted");
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            response.andExpect(status().is5xxServerError());
+            assertThat(rowOf(holder)).containsEntry("state", "in_progress").containsEntry("step", "email_verified");
+            assertThat(processOf(holder)).isNull();
+            assertThat(outbox()).extracting(Staged::type).doesNotContain("JourneyCompleted");
+        }
+
+        @Test
         void confirmation_outboxRejectsTheIssuanceRequest_stillGivesTheOffer() throws Exception {
             // Arrange
             TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
@@ -372,20 +406,36 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
         }
     }
 
+    /** The insert of the event fails. */
     private void reject(String eventType) {
-        jdbc.sql("CREATE OR REPLACE FUNCTION public.reject_audit_event() RETURNS trigger LANGUAGE plpgsql AS "
-                + "'BEGIN IF NEW.event_type = TG_ARGV[0] THEN RAISE EXCEPTION ''outbox unavailable''; END IF; "
-                + "RETURN NEW; END'").update();
+        createRejection();
         jdbc.sql("CREATE TRIGGER reject_event BEFORE INSERT ON public.audit_outbox FOR EACH ROW "
                 + "EXECUTE FUNCTION public.reject_audit_event('" + eventType + "')").update();
     }
 
+    /** The event is inserted, and the transaction fails when it commits: the event is already in the outbox. */
+    private void rejectAtCommit(String eventType) {
+        createRejection();
+        jdbc.sql("CREATE CONSTRAINT TRIGGER reject_at_commit AFTER INSERT ON public.audit_outbox "
+                + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+                + "EXECUTE FUNCTION public.reject_audit_event('" + eventType + "')").update();
+    }
+
+    private void createRejection() {
+        jdbc.sql("CREATE OR REPLACE FUNCTION public.reject_audit_event() RETURNS trigger LANGUAGE plpgsql AS "
+                + "'BEGIN IF NEW.event_type = TG_ARGV[0] THEN RAISE EXCEPTION ''outbox unavailable''; END IF; "
+                + "RETURN NEW; END'").update();
+    }
+
+    /** What the outbox keeps. Every event is also checked against the catalogue, so each test proves AC-05 too. */
     private List<Staged> outbox() {
-        return jdbc.sql("SELECT event_type, tenant, status, correlation_id, payload::text AS payload "
+        List<Staged> staged = jdbc.sql("SELECT event_type, tenant, status, correlation_id, payload::text AS payload "
                         + "FROM public.audit_outbox ORDER BY created_at")
                 .query((rs, row) -> new Staged(rs.getString("event_type"), rs.getString("tenant"),
                         rs.getString("status"), rs.getString("correlation_id"), json(rs.getString("payload"))))
                 .list();
+        staged.forEach(event -> IssuancePortalCatalogue.assertConforms(event.payload()));
+        return staged;
     }
 
     private static JsonNode json(String payload) {

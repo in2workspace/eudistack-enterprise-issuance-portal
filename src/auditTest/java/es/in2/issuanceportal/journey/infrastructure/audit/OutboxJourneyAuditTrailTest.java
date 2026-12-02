@@ -7,6 +7,7 @@ import es.in2.issuanceportal.journey.domain.Journey;
 import es.in2.issuanceportal.journey.domain.JourneyStep;
 import es.in2.issuanceportal.journey.domain.WithdrawalReason;
 import es.in2.issuanceportal.shared.audit.AuditOutbox;
+import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -21,9 +22,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class OutboxJourneyAuditTrailTest {
@@ -57,6 +60,7 @@ class OutboxJourneyAuditTrailTest {
     }
 
     private static void assertEvent(AuditDraft draft, String eventType, String action, Map<String, Object> details) {
+        IssuancePortalCatalogue.assertConforms(draft);
         assertThat(draft.fact().tenant()).isEqualTo(SANDBOX.value());
         assertThat(draft.fact().eventType()).isEqualTo(eventType);
         assertThat(draft.fact().action()).isEqualTo(action);
@@ -87,6 +91,19 @@ class OutboxJourneyAuditTrailTest {
                     Map.of("identification_method", "certificate", "step", "identified", "state", "in_progress"));
             assertThat(draft.fact().resource()).isEqualTo("journey:" + journeyId);
             assertOutcome(draft, AuditResult.SUCCESS, null);
+        }
+
+        @Test
+        void append_startedWithoutIdentificationMethod_failsAndStagesNothing() {
+            // Arrange
+            JourneyAuditTrail.Event event = JourneyAuditTrail.Event.of(JourneyAuditTrail.Kind.STARTED,
+                    Journey.start(journeyId, NOW, null), NOW);
+
+            // Act & Assert
+            assertThatThrownBy(() -> trail.append(SANDBOX, event))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("identification method");
+            verifyNoInteractions(outbox);
         }
 
         @Test
