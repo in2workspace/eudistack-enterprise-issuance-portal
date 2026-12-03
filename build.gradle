@@ -12,7 +12,7 @@ plugins {
 group = 'com.eudistack'
 // Plain version, no SNAPSHOT: the ci job tags the release v${version}
 // and refuses to run if that tag already exists.
-version = '0.2.0'
+version = '0.3.0'
 
 java {
     toolchain {
@@ -208,4 +208,19 @@ tasks.named("dependencyUpdates").configure {
     rejectVersionIf {
         isNonStable(it.candidate.version)
     }
+}
+
+// --- Audit ---
+// The audit starter is private, so the service also builds and runs without it (DT-002 AD-12).
+// -PenableAudit=true|false decides; when it is not given, the presence of a token does.
+def auditToken = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+def enableAudit = findProperty('enableAudit') != null
+        ? findProperty('enableAudit').toString().toBoolean()
+        : (auditToken as boolean)
+
+if (enableAudit && !auditToken) {
+    throw new GradleException('enableAudit=true but there are no GitHub Packages credentials')
+}
+if (enableAudit) {
+    apply from: 'gradle/audit.gradle'
 }

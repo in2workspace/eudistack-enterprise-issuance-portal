@@ -200,12 +200,14 @@ class IssuanceServiceTest {
     }
 
     @Test
-    void confirm_auditTrailFails_stillAnswersWithTheOffer() {
+    void confirm_auditTrailFails_failsTheConfirmation() {
+        // Arrange
         configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
         HolderRef holder = entitledJourney();
         trail.failFromNowOn();
 
-        assertThat(service.confirm(CGCOM, holder, "r1").credentialOfferUri()).isNotBlank();
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -541,6 +543,8 @@ class IssuanceServiceTest {
         Journey stored = journeys.findById(CGCOM, journeyOf(holder)).orElseThrow();
         assertThat(stored.state()).isEqualTo(JourneyState.COMPLETED);
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).hasSize(1);
+        // EC-04: the one that recorded the process traces the request; the other created nothing.
+        assertThat(trail.issuanceRequests()).hasSize(1);
     }
 
     @Test

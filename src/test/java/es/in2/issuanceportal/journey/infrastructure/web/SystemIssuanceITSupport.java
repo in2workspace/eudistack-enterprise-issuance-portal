@@ -153,12 +153,6 @@ abstract class SystemIssuanceITSupport {
             return events.stream().map(CapturedLogs::describe).collect(Collectors.joining("\n"));
         }
 
-        /** The lines of the audit trail that carry this event. */
-        List<String> auditLines(String event) {
-            return events.stream().map(ILoggingEvent::getFormattedMessage)
-                    .filter(line -> line.contains("event=" + event)).toList();
-        }
-
         private static String describe(ILoggingEvent event) {
             return event.getFormattedMessage() + " " + event.getMDCPropertyMap() + describe(event.getThrowableProxy());
         }

@@ -1,0 +1,148 @@
+# Category issuance_portal of the audit catalogue 2.5.0, copied from catalogo-eventos-2.5.0.yaml of
+# eudistack-core-audit. A published version is never edited, so the copy does not drift. The tests check what the
+# adapters stage against it (AC-05).
+producer: issuance-portal
+events:
+  JourneyStarted:
+    when: A journey is opened for a holder.
+    action: StartJourney
+    results: [Success]
+    details:
+      identification_method: { type: string, required: true, description: Login method stored on the journey. No identity claims. }
+      step: { type: string, required: true }
+      state: { type: string, required: true }
+
+  JourneyStepReached:
+    when: The journey reaches a later step.
+    action: ReachStep
+    results: [Success]
+    details:
+      step: { type: string, required: true }
+      state: { type: string, required: true }
+
+  JourneyCompleted:
+    when: The first credential offer of the journey is delivered.
+    action: CompleteJourney
+    results: [Success]
+    details:
+      step: { type: string, required: true }
+      state: { type: string, required: true }
+
+  JourneyEnded:
+    when: A completed journey ends because the holder leaves or it expires. Personal data is deleted in the same transaction.
+    action: EndJourney
+    results: [Success]
+    details:
+      end_cause: { type: enum, values: [holder, expired], required: true }
+
+  JourneyWithdrawn:
+    when: An in-progress journey is withdrawn.
+    action: WithdrawJourney
+    results: [Success]
+    details:
+      withdrawal_reason: { type: enum, values: [cancelled, not_entitled, expired], required: true }
+      step: { type: string, required: true }
+      state: { type: string, required: true }
+
+  PortalIssuanceRequested:
+    when: The portal asks the Issuer to create or reuse an issuance for one request of the journey.
+    action: RequestIssuance
+    searchable: [request_id, issuance_process_id]
+    results: [Success, Denied, Failure]
+    reasons:
+      Rejected: Denied
+      Unavailable: Failure
+      SystemTokenUnavailable: Failure
+      OnboardingFailed: Failure
+    details:
+      request_id: { type: string, required: false, description: Opaque request id. }
+      issuance_process_id: { type: uuid, required: "result == Success or reason == OnboardingFailed" }
+
+  OfferRenewalRequested:
+    when: The portal asks the Issuer for a new offer of an existing process.
+    action: RenewOffer
+    searchable: [request_id]
+    results: [Success, Denied, Failure]
+    reasons:
+      RequestSaved: Denied
+      Rejected: Denied
+      Unavailable: Failure
+    details:
+      request_id: { type: string, required: true }
+      issuance_process_id: { type: uuid, required: true }
+
+  IssuanceRequestSaved:
+    when: A request is marked saved, by the holder or because the offer can no longer be renewed.
+    action: SaveRequest
+    searchable: [request_id]
+    results: [Success]
+    details:
+      request_id: { type: string, required: true }
+      issuance_process_id: { type: uuid, required: true }
+      origin: { type: enum, values: [holder_declared, offer_not_renewable], required: true }
+
+  OnboardingTicketRequested:
+    when: The portal asks the Wallet Unit Service for an onboarding ticket.
+    action: RequestOnboardingTicket
+    results: [Success, Failure]
+    reasons: { NotCreated: Failure }
+    details: {}
+
+  EmailVerificationCodeRequested:
+    when: The portal accepts or refuses to send a verification code. The address, the code and its hash are never included.
+    action: SendVerificationCode
+    results: [Success, Denied, Failure]
+    reasons:
+      ResendTooSoon: Denied
+      TooManyCodes: Denied
+      TooManyRequests: Denied
+      EmailUnavailable: Failure
+    details: {}
+
+  EmailVerificationCodeChecked:
+    when: The portal checks the code the holder typed.
+    action: CheckVerificationCode
+    results: [Success, Denied]
+    reasons:
+      InvalidCode: Denied
+      ExpiredCode: Denied
+      TooManyAttempts: Denied
+      TooManyRequests: Denied
+    details: {}
+
+  EntitlementChecked:
+    when: The portal checks the holder's entitlement against the authentic source, or confirms identity only.
+    action: CheckEntitlement
+    searchable: [attestation_type]
+    results: [Success, Denied, Failure]
+    reasons:
+      NotFound: Denied
+      NoRequests: Denied
+      NoAvailableRequests: Denied
+      Unavailable: Failure
+    details:
+      attestation_type: { type: string, required: true }
+      adapter: { type: string, required: true, description: Adapter type, or `none`. }
+      identifier_type: { type: string, required: true }
+      duration_ms: { type: integer, required: true }
+
+  RequestDataDisputed:
+    when: The holder reports that the request data is not correct. The source may or may not be notified.
+    action: DisputeRequestData
+    searchable: [request_id]
+    results: [Success, Failure]
+    reasons: { DeliveryFailed: Failure }
+    details:
+      request_id: { type: string, required: true }
+      attestation_type: { type: string, required: false, description: Omitted when the source configuration cannot be read. }
+      adapter: { type: string, required: true }
+      notice: { type: enum, values: [sent, not_supported, failed], required: true }
+      duration_ms: { type: integer, required: true }
+
+  SupportIncidentDelivered:
+    when: The portal tries to deliver a support incident. No name, email, phone, subject or description.
+    action: DeliverIncident
+    results: [Success, Failure]
+    reasons: { DeliveryFailed: Failure }
+    details:
+      incident_type: { type: enum, values: [technical, access, credentials, other], required: true }

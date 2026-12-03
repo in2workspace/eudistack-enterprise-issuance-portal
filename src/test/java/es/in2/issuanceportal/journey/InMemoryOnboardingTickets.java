@@ -5,6 +5,8 @@ import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
 import es.in2.issuanceportal.journey.application.port.OnboardingTickets;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -24,6 +26,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     private final Clock clock;
     private final List<Call> calls = new ArrayList<>();
     private OnboardingTicketException.Reason failure;
+    private boolean askedInTransaction;
 
     public InMemoryOnboardingTickets(Clock clock) {
         this.clock = clock;
@@ -38,6 +41,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     public synchronized void reset() {
         calls.clear();
         failure = null;
+        askedInTransaction = false;
     }
 
     /** From now on, {@link #request} answers again. */
@@ -48,6 +52,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     @Override
     public synchronized OnboardingTicket request(TenantId tenant, String walletUnitServiceUrl, String email,
                                                  String credentialOffer, Duration expiresIn) {
+        askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         calls.add(new Call(tenant, walletUnitServiceUrl, email, credentialOffer, expiresIn));
         if (failure != null) {
             throw new OnboardingTicketException(failure);
@@ -58,5 +63,10 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
 
     public synchronized List<Call> calls() {
         return List.copyOf(calls);
+    }
+
+    /** Whether any call arrived with a database transaction open on its thread. */
+    public synchronized boolean askedInTransaction() {
+        return askedInTransaction;
     }
 }

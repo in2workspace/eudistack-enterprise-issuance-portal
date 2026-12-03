@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
+import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.InMemoryIssuanceApi;
 import es.in2.issuanceportal.journey.InMemoryOnboardingTickets;
@@ -13,6 +14,11 @@ import es.in2.issuanceportal.journey.application.port.IssuanceRejectedException;
 import es.in2.issuanceportal.journey.application.port.IssuanceRequest;
 import es.in2.issuanceportal.journey.application.port.IssuanceResult;
 import es.in2.issuanceportal.journey.application.port.IssuanceUnavailableException;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.IssuanceOutcome;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.IssuanceRequested;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.OnboardingTicketRequested;
+import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.TicketOutcome;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenUnavailableException;
 import es.in2.issuanceportal.session.api.EmailRecord;
@@ -43,6 +49,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -180,6 +187,8 @@ class ConfirmationApiIT {
         }
     }
 
+    @MockitoSpyBean
+    private JourneyAuditTrail trail;
     @Autowired
     private MockMvc mvc;
     @Autowired
@@ -336,9 +345,9 @@ class ConfirmationApiIT {
         assertThat(stored.onboarding()).isEmpty();
         assertThat(stored.onboardingExpiresAt()).isNull();
         String everything = logs.list.stream().map(ConfirmationApiIT::describe).collect(Collectors.joining("\n"));
-        assertThat(everything).contains("ISSUANCE_REQUESTED", "result=onboarding_failed",
-                "ONBOARDING_TICKET_REQUESTED", "result=failed")
-                .doesNotContain("result=issued", EMAIL, "openid-credential-offer");
+        assertThat(issuanceResults()).containsExactly(IssuanceOutcome.ONBOARDING_FAILED);
+        assertThat(ticketResults()).containsExactly(TicketOutcome.FAILED);
+        assertThat(everything + recordedTrail()).doesNotContain(EMAIL, "openid-credential-offer");
     }
 
     @Test
@@ -362,6 +371,28 @@ class ConfirmationApiIT {
     }
 
     @Test
+    @DisplayName("EC-03 — postConfirmation_issueRenewalAndTicket_areAskedOutsideAnyTransaction")
+    void postConfirmation_issueRenewalAndTicket_areAskedOutsideAnyTransaction() throws Exception {
+        // Arrange
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.REJECTED);
+        String body = "{\"email\":\"" + EMAIL + "\"}";
+
+        // Act: the first confirmation issues and fails at the ticket; the second renews and gets it
+        mvc.perform(confirmation(holder, body)).andExpect(status().isServiceUnavailable());
+        tickets.recover();
+        mvc.perform(confirmation(holder, body)).andExpect(status().isOk());
+
+        // Assert
+        assertThat(issuer.api().calls()).hasSize(1);
+        assertThat(issuer.api().renewals()).hasSize(1);
+        assertThat(tickets.calls()).hasSize(2);
+        assertThat(issuer.api().askedInTransaction()).isFalse();
+        assertThat(tickets.askedInTransaction()).isFalse();
+    }
+
+    @Test
     @DisplayName("NFR-3 — postConfirmation_ticketSuccessAndFailure_leaveNoAddressOrPersonalDataInLogs")
     void postConfirmation_ticketSuccessAndFailure_leaveNoAddressOrPersonalDataInLogs() throws Exception {
         configure(CONFIG_WITH_ONBOARDING);
@@ -373,7 +404,8 @@ class ConfirmationApiIT {
         mvc.perform(confirmation(entitledJourney(), body)).andExpect(status().isOk());
 
         String everything = logs.list.stream().map(ConfirmationApiIT::describe).collect(Collectors.joining("\n"));
-        assertThat(everything).contains("ONBOARDING_TICKET_REQUESTED", "result=created", "result=failed")
+        assertThat(ticketResults()).containsExactly(TicketOutcome.FAILED, TicketOutcome.CREATED);
+        assertThat(everything + recordedTrail())
                 .doesNotContain(EMAIL, "ticket-1", "wallet.test", "openid-credential-offer");
     }
 
@@ -748,10 +780,12 @@ class ConfirmationApiIT {
 
         String everything = logs.list.stream().map(ConfirmationApiIT::describe).collect(Collectors.joining("\n"));
         assertThat(logs.list).isNotEmpty();
-        assertThat(everything).contains("ISSUANCE_REQUESTED", "result=issued", "result=unavailable",
-                "result=rejected", "result=system_token_unavailable", "COMPLETED")
-                .doesNotContain(EMAIL, "not-an-email", GIVEN_NAME, FAMILY_NAME, DNI, ADMINISTRATIVE_NUMBER,
-                "openid-credential-offer", "credential_offer_uri");
+        assertThat(issuanceResults()).contains(IssuanceOutcome.ISSUED, IssuanceOutcome.UNAVAILABLE,
+                IssuanceOutcome.REJECTED, IssuanceOutcome.SYSTEM_TOKEN_UNAVAILABLE);
+        assertThat(RecordedAudit.events(trail, JourneyAuditTrail.Event.class))
+                .extracting(JourneyAuditTrail.Event::kind).contains(JourneyAuditTrail.Kind.COMPLETED);
+        assertThat(everything + recordedTrail()).doesNotContain(EMAIL, "not-an-email", GIVEN_NAME, FAMILY_NAME, DNI,
+                ADMINISTRATIVE_NUMBER, "openid-credential-offer", "credential_offer_uri");
     }
 
     // --- helpers ---
@@ -882,6 +916,10 @@ class ConfirmationApiIT {
         assertThat(issuer.api().processes()).isEqualTo(1);
         assertThat(jdbc.sql("SELECT count(*) FROM \"sandbox_issuance_portal\".journey_issuance WHERE journey_id = :id")
                 .param("id", journeyOf(holder)).query(Long.class).single()).isEqualTo(1L);
+
+        assertThat(issuanceResults()).containsExactly(IssuanceOutcome.ISSUED);
+        assertThat(RecordedAudit.events(trail, JourneyAuditTrail.Event.class))
+                .filteredOn(event -> event.kind() == JourneyAuditTrail.Kind.COMPLETED).hasSize(1);
 
         // A duplicate that arrives later finds the address delivered still working: the offer keeps serving.
         mvc.perform(confirmationOf(holder, "r1"))
@@ -1030,5 +1068,19 @@ class ConfirmationApiIT {
     private static String describe(IThrowableProxy throwable) {
         return throwable == null ? "" : throwable.getClassName() + ":" + throwable.getMessage()
                 + describe(throwable.getCause());
+    }
+
+    private List<IssuanceOutcome> issuanceResults() {
+        return RecordedAudit.events(trail, IssuanceRequested.class).stream().map(IssuanceRequested::result).toList();
+    }
+
+    private List<TicketOutcome> ticketResults() {
+        return RecordedAudit.events(trail, OnboardingTicketRequested.class).stream()
+                .map(OnboardingTicketRequested::result).toList();
+    }
+
+    /** Every event handed to the trail, as text: nothing personal may be in it. */
+    private String recordedTrail() {
+        return RecordedAudit.events(trail, Record.class).toString();
     }
 }

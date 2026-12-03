@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The holder's confirmation of one request: requests its issuance as a system and hands the offer back
@@ -187,11 +188,20 @@ public class IssuanceService {
         boolean ticketNeeded = prepared.onboarding().enabled();
         OnboardingTicket ticket = ticketNeeded
                 ? requestTicket(tenant, journeyId, prepared.onboarding(), prepared.request().email(), issued) : null;
-        trace(tenant, journeyId, requestId, ticketNeeded && ticket == null
-                ? JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED : JourneyAuditTrail.IssuanceOutcome.ISSUED,
-                issued.processId());
-        Optional<Offer> offer = Objects.requireNonNull(transactions.execute(status -> finish(tenant,
-                journeyId, prepared, issued, ticketNeeded, ticket)));
+        JourneyAuditTrail.IssuanceOutcome outcome = ticketNeeded && ticket == null
+                ? JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED : JourneyAuditTrail.IssuanceOutcome.ISSUED;
+        AtomicBoolean repeated = new AtomicBoolean();
+        Optional<Offer> offer;
+        try {
+            offer = Objects.requireNonNull(transactions.execute(status -> finish(tenant, journeyId, prepared, issued,
+                    ticketNeeded, ticket, repeated)));
+        } finally {
+            // Also when the journey closed meanwhile. A confirmation that found the process already recorded by a
+            // parallel one created nothing: that one traces the request (EC-04).
+            if (!repeated.get()) {
+                trace(tenant, journeyId, requestId, outcome, issued.processId());
+            }
+        }
         // The process is kept, the offer is not given: without the ticket the holder could not use it in the wallet.
         return offer.orElseThrow(() -> new ProblemException(ProblemCode.ONBOARDING_UNAVAILABLE));
     }
@@ -363,24 +373,24 @@ public class IssuanceService {
     private IssuanceResult askForNewOffer(TenantId tenant, UUID journeyId, Renewal plan) {
         try {
             IssuanceResult renewed = issuance.renewOffer(tenant, plan.processId());
-            traceRenewal(tenant, journeyId, plan.requestId(), JourneyAuditTrail.RenewalOutcome.RENEWED);
+            traceRenewal(tenant, journeyId, plan, JourneyAuditTrail.RenewalOutcome.RENEWED);
             return renewed;
         } catch (OfferNotRenewableException _) {
-            traceRenewal(tenant, journeyId, plan.requestId(), JourneyAuditTrail.RenewalOutcome.REQUEST_SAVED);
-            saveBecauseNotRenewable(tenant, journeyId, plan.requestId());
+            traceRenewal(tenant, journeyId, plan, JourneyAuditTrail.RenewalOutcome.REQUEST_SAVED);
+            saveBecauseNotRenewable(tenant, journeyId, plan);
             // Outside the transaction that saved it, so the answer does not undo it.
             throw new ProblemException(ProblemCode.REQUEST_SAVED);
         } catch (SystemTokenUnavailableException e) {
             log.warn("No system token of tenant {} to renew an offer of journey {}: {}", tenant, journeyId, e.reason());
-            traceRenewal(tenant, journeyId, plan.requestId(), JourneyAuditTrail.RenewalOutcome.UNAVAILABLE);
+            traceRenewal(tenant, journeyId, plan, JourneyAuditTrail.RenewalOutcome.UNAVAILABLE);
             throw new ProblemException(ProblemCode.ISSUANCE_UNAVAILABLE);
         } catch (IssuanceRejectedException e) {
             log.warn("Offer renewal of journey {} rejected: {}", journeyId, e.reason());
-            traceRenewal(tenant, journeyId, plan.requestId(), JourneyAuditTrail.RenewalOutcome.REJECTED);
+            traceRenewal(tenant, journeyId, plan, JourneyAuditTrail.RenewalOutcome.REJECTED);
             throw new ProblemException(ProblemCode.ISSUANCE_REJECTED);
         } catch (IssuanceUnavailableException e) {
             log.warn("Offer renewal of journey {} unavailable: {}", journeyId, e.reason());
-            traceRenewal(tenant, journeyId, plan.requestId(), JourneyAuditTrail.RenewalOutcome.UNAVAILABLE);
+            traceRenewal(tenant, journeyId, plan, JourneyAuditTrail.RenewalOutcome.UNAVAILABLE);
             throw new ProblemException(ProblemCode.ISSUANCE_UNAVAILABLE);
         }
     }
@@ -436,13 +446,14 @@ public class IssuanceService {
      * Its offer and onboarding address are deleted, no other issuance is ever asked for it, and a journey still in
      * progress is completed, as with any request that has its process (design.md §3.4 step 5).
      */
-    private void saveBecauseNotRenewable(TenantId tenant, UUID journeyId, String requestId) {
+    private void saveBecauseNotRenewable(TenantId tenant, UUID journeyId, Renewal plan) {
         transactions.executeWithoutResult(status -> {
             Journey journey = lock(tenant, journeyId);
             if (!journey.isActive()) {
                 throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
             }
-            markSaved(tenant, journeyId, requestId, JourneyAuditTrail.SavedOrigin.OFFER_NOT_RENEWABLE);
+            markSaved(tenant, journeyId, plan.requestId(), plan.processId(),
+                    JourneyAuditTrail.SavedOrigin.OFFER_NOT_RENEWABLE);
             if (journey.isInProgress()) {
                 journey.complete(clock.instant());
                 if (!journeys.update(tenant, journey, JourneyState.IN_PROGRESS)) {
@@ -479,29 +490,27 @@ public class IssuanceService {
             if (process.isSaved() || !delivered) {
                 throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
             }
-            markSaved(tenant, journeyId, requestId, JourneyAuditTrail.SavedOrigin.HOLDER_DECLARED);
+            markSaved(tenant, journeyId, requestId, process.issuanceProcessId(),
+                    JourneyAuditTrail.SavedOrigin.HOLDER_DECLARED);
         });
     }
 
     /** Sets {@code saved_at}, deletes the request's offer and onboarding address, and traces why. Journey locked. */
-    private void markSaved(TenantId tenant, UUID journeyId, String requestId, JourneyAuditTrail.SavedOrigin origin) {
+    private void markSaved(TenantId tenant, UUID journeyId, String requestId, UUID processId,
+                           JourneyAuditTrail.SavedOrigin origin) {
         issuances.markSaved(tenant, journeyId, requestId, clock.instant());
         IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
         section.entry(requestId).ifPresent(entry -> sessions.write(tenant, journeyId, Section.ISSUANCE,
                 section.with(requestId, IssuanceRecord.Entry.withKey(entry.idempotencyKey(), entry.email())).toJson()));
-        try {
-            trail.append(tenant, new JourneyAuditTrail.RequestSaved(UUID.randomUUID(), journeyId, requestId, origin,
-                    clock.instant()));
-        } catch (RuntimeException e) {
-            log.error("Could not record the saved request of journey {}", journeyId, e);
-        }
+        trail.append(tenant, new JourneyAuditTrail.RequestSaved(UUID.randomUUID(), journeyId, requestId, processId,
+                origin, clock.instant()));
     }
 
-    private void traceRenewal(TenantId tenant, UUID journeyId, String requestId,
+    private void traceRenewal(TenantId tenant, UUID journeyId, Renewal plan,
                               JourneyAuditTrail.RenewalOutcome outcome) {
         try {
-            trail.append(tenant, new JourneyAuditTrail.OfferRenewalRequested(UUID.randomUUID(), journeyId, requestId,
-                    outcome, clock.instant()));
+            trail.append(tenant, new JourneyAuditTrail.OfferRenewalRequested(UUID.randomUUID(), journeyId,
+                    plan.requestId(), plan.processId(), outcome, clock.instant()));
         } catch (RuntimeException e) {
             log.error("Could not record the offer renewal of journey {}", journeyId, e);
         }
@@ -516,10 +525,13 @@ public class IssuanceService {
      *
      * @param ticketNeeded whether the tenant uses onboarding tickets
      * @param ticket       {@code null} when the tenant has no onboarding or the ticket was not created
+     * @param repeated     set when a parallel confirmation had recorded the process
      * @return the offer to give, or empty when the ticket was needed and not created
      */
+    // Each argument is a different step of the issuance: a record would only rename them.
+    @SuppressWarnings("java:S107")
     private Optional<Offer> finish(TenantId tenant, UUID journeyId, Prepared prepared, IssuanceResult issued,
-                                   boolean ticketNeeded, OnboardingTicket ticket) {
+                                   boolean ticketNeeded, OnboardingTicket ticket, AtomicBoolean repeated) {
         Journey journey = lock(tenant, journeyId);
         if (!journey.isActive()) {
             // Withdrawn, ended or expired while the Issuer was asked. The process it created stays unused.
@@ -529,6 +541,7 @@ public class IssuanceService {
         boolean recorded = issuances.findByJourney(tenant, journeyId).stream()
                 .anyMatch(process -> process.requestId().equals(prepared.requestId()));
         if (recorded) {
+            repeated.set(true);
             return Optional.of(storedOffer(tenant, journeyId, prepared.requestId()));
         }
         Instant now = clock.instant();
@@ -652,12 +665,8 @@ public class IssuanceService {
         }
     }
 
+    /** Within the transaction of the change: a trail kept in the database commits with it or undoes it. */
     private void audit(TenantId tenant, JourneyAuditTrail.Kind kind, Journey journey) {
-        try {
-            trail.append(tenant, new JourneyAuditTrail.Event(UUID.randomUUID(), kind, journey.id(), journey.state(),
-                    journey.step(), journey.withdrawalReason(), clock.instant()));
-        } catch (RuntimeException e) {
-            log.error("Could not record the {} event of journey {}", kind, journey.id(), e);
-        }
+        trail.append(tenant, JourneyAuditTrail.Event.of(kind, journey, clock.instant()));
     }
 }

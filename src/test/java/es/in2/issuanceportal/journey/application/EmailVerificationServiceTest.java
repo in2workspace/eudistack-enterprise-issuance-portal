@@ -525,14 +525,15 @@ class EmailVerificationServiceTest {
     }
 
     @Test
-    void send_trailFails_stillSendsTheCode() {
+    void send_trailFails_failsTheSend() {
+        // Arrange
         configs.put(CGCOM, config(Map.of()));
         HolderRef holder = entitledJourney();
         trail.failFromNowOn();
 
-        service.send(CGCOM, holder, EMAIL, EmailLanguage.ES, CLIENT);
-
-        assertThat(mailer.sent()).hasSize(1);
+        // Act & Assert
+        assertThatThrownBy(() -> service.send(CGCOM, holder, EMAIL, EmailLanguage.ES, CLIENT))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -760,15 +761,15 @@ class EmailVerificationServiceTest {
     }
 
     @Test
-    void check_trailFails_stillVerifies() {
+    void check_trailFails_failsTheCheck() {
+        // Arrange
         configs.put(CGCOM, config(Map.of()));
         HolderRef holder = entitledJourney();
         String code = sendCode(holder);
         trail.failFromNowOn();
 
-        service.check(CGCOM, holder, code, CLIENT);
-
-        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isPresent();
+        // Act & Assert
+        assertThatThrownBy(() -> service.check(CGCOM, holder, code, CLIENT)).isInstanceOf(IllegalStateException.class);
     }
 
     // --- EUD-375: limits of the checks (AC-02, AC-03, AC-06, EC-01 to EC-05, ES-01, ES-02) ---
