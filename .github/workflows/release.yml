@@ -20,7 +20,7 @@ jobs:
       app_name: 'issuance-portal'
       region_code: 'ew1'
       staging_smoke_url: 'https://sandbox.stg.eudistack.net/issuance-portal/health'
-      production_smoke_url: 'https://sandbox.eudistack.net/issuance-portal/health'
+      production_smoke_url: 'https://cgcom.eudistack.net/issuance-portal/health'
       staging_concurrency_group: ${{ vars.STAGING_CONCURRENCY_GROUP || format('{0}-staging', github.repository) }}
       production_concurrency_group: ${{ vars.PRODUCTION_CONCURRENCY_GROUP || format('{0}-production', github.repository) }}
       production_monitor_minutes: ${{ vars.PRO_MONITOR_MINUTES || '30' }}
