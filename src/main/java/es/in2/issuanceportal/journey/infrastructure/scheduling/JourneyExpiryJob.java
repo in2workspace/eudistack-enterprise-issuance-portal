@@ -57,12 +57,15 @@ public class JourneyExpiryJob {
     @Scheduled(cron = "0 * * * * *")
     public void run() {
         for (TenantId tenant : tenants.tenantsWithJourneys()) {
-            try {
-                TenantContext.runWithTenant(tenant.value(), () -> sweep(tenant));
-            } catch (RuntimeException e) {
-                // Outside the tenant's context, which has ended: the tenant is named in the message.
-                log.error("Journey expiry failed for tenant {}", tenant, e);
-            }
+            // Logged inside the tenant's context, so the failure carries its tenantDomain (EUD-381 EC-04); the context
+            // ends with the tenant and the next one starts clean.
+            TenantContext.runWithTenant(tenant.value(), () -> {
+                try {
+                    sweep(tenant);
+                } catch (RuntimeException e) {
+                    log.error("Journey expiry failed for tenant {}", tenant, e);
+                }
+            });
         }
     }
 
