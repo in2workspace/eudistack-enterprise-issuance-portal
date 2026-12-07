@@ -3,6 +3,7 @@ package es.in2.issuanceportal.architecture;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchRule;
 import es.in2.issuanceportal.identification.archfixture.IllegalCaller;
 import es.in2.issuanceportal.identification.archfixture.LegalCaller;
 import es.in2.issuanceportal.journey.api.archfixture.PublishedPort;
@@ -12,6 +13,11 @@ import es.in2.issuanceportal.journey.domain.archfixture.DomainUsingSharedError;
 import es.in2.issuanceportal.journey.domain.archfixture.DomainUsingSpringWeb;
 import es.in2.issuanceportal.journey.infrastructure.archfixture.SomeAdapter;
 import es.in2.issuanceportal.session.archfixture.SessionKnowingJourney;
+import es.in2.issuanceportal.shared.archfixture.OwnDataSource;
+import es.in2.issuanceportal.shared.archfixture.OwnMaskLayout;
+import es.in2.issuanceportal.shared.archfixture.OwnOtlpExporter;
+import es.in2.issuanceportal.shared.archfixture.OwnRequestObservationConvention;
+import es.in2.issuanceportal.shared.archfixture.OwnTenantFilter;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -79,5 +85,39 @@ class ArchitectureTest {
         JavaClasses classes = new ClassFileImporter().importClasses(SessionKnowingJourney.class, PublishedPort.class);
 
         assertThat(ArchitectureRules.SESSION_DOES_NOT_DEPEND_ON_MODULES.evaluate(classes).hasViolation()).isTrue();
+    }
+
+    @Test
+    void sdkOwnershipRules_productionCode_haveNoViolations() {
+        ArchitectureRules.sdkOwnership().forEach(rule -> rule.check(PRODUCTION));
+    }
+
+    @Test
+    void tenantFilterRule_portalFilterNamedForTenant_reportsViolation() {
+        assertViolation(ArchitectureRules.NO_OWN_TENANT_FILTER, OwnTenantFilter.class);
+    }
+
+    @Test
+    void dataSourceRule_portalDataSourceDecorator_reportsViolation() {
+        assertViolation(ArchitectureRules.NO_OWN_DATASOURCE_DECORATOR, OwnDataSource.class);
+    }
+
+    @Test
+    void observationConventionRule_portalRequestConvention_reportsViolation() {
+        assertViolation(ArchitectureRules.NO_OWN_REQUEST_OBSERVATION_CONVENTION, OwnRequestObservationConvention.class);
+    }
+
+    @Test
+    void otlpExporterRule_portalOtlpConfig_reportsViolation() {
+        assertViolation(ArchitectureRules.NO_OWN_OTLP_EXPORTER, OwnOtlpExporter.class);
+    }
+
+    @Test
+    void logOutputRule_portalLayout_reportsViolation() {
+        assertViolation(ArchitectureRules.NO_OWN_LOG_OUTPUT, OwnMaskLayout.class);
+    }
+
+    private static void assertViolation(ArchRule rule, Class<?> fixture) {
+        assertThat(rule.evaluate(new ClassFileImporter().importClasses(fixture)).hasViolation()).isTrue();
     }
 }

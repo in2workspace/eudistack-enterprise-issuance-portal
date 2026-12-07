@@ -69,8 +69,6 @@ server:
     context-path: /issuance-portal
 
 issuance-portal:
-  # Filled in from build.gradle when the resources are processed.
-  version: "@version@"
   # local, test, dev, stg or pro. No default: the service does not start without it.
   env: ${PORTAL_ENV}
   crypto:
@@ -205,23 +203,10 @@ management:
       probes:
         enabled: true
       show-details: when-authorized
-  # Trace and span ids are always created, so every log line and error carries them.
-  # Export is opt-in: in AWS the ADOT sidecar sends spans to X-Ray (conv-observability §4).
-  tracing:
-    sampling:
-      probability: ${OTEL_TRACES_SAMPLER_ARG:1.0}
-    propagation:
-      type: w3c
-  otlp:
-    tracing:
-      export:
-        enabled: ${OTEL_TRACES_EXPORT_ENABLED:false}
-      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
-  metrics:
-    distribution:
-      # p95 of each journey step is an NFR (< 300 ms).
-      percentiles-histogram:
-        http.server.requests: true
+  # Tracing, OTLP gRPC export of traces, metrics and logs, and the metrics policy (percentiles of
+  # http.server.requests, 5 s step) are the SDK's defaults (eudistack-observability-starter). Each signal is
+  # exported only when the environment turns it on: OTEL_COLLECTOR_GRPC_URL and
+  # MANAGEMENT_OTLP_{TRACING,METRICS,LOGGING}_EXPORT_ENABLED.
 
 logging:
   level:

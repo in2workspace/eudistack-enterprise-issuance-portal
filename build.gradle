@@ -111,10 +111,8 @@ dependencies {
     implementation 'com.github.ben-manes.caffeine:caffeine'
 
     // --- Observability ---
-    implementation 'io.micrometer:micrometer-tracing-bridge-otel'
-    implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
-    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
-    implementation 'net.logstash.logback:logstash-logback-encoder:9.0'
+    // Tracing bridge, OTLP gRPC exporter, Prometheus registry and the masked Logback base come from the SDK's
+    // eudistack-tenancy-web-starter (conv-sdk-plataforma SDK-05): none is declared here.
 
     // --- DevTools ---
     compileOnly 'org.projectlombok:lombok'
@@ -190,14 +188,6 @@ checkstyleTest {
 
 // --- Tasks ---
 
-// The version travels to the logs as service.version (conv-observability §2).
-tasks.named('processResources') {
-    inputs.property('version', version)
-    filesMatching('application.yaml') {
-        filter(org.apache.tools.ant.filters.ReplaceTokens, tokens: [version: version.toString()])
-    }
-}
-
 // Spring Boot builds both the executable jar and a "-plain" one. The image copies
 // build/libs/*.jar, so the plain jar would make that COPY ambiguous.
 tasks.named('jar') {
@@ -221,6 +211,30 @@ tasks.jacocoTestReport {
                 "**/IssuancePortalApplication.class"
         ])
     }))
+}
+
+// WebMvc on virtual threads, never the reactive stack (design.md AD-1, conv-sdk-plataforma SDK-02): what ships
+// carries neither WebFlux nor R2DBC, with the audit starter or without it.
+def verifyStackIsolation = tasks.register('verifyStackIsolation') {
+    description = 'Fails if what ships brings WebFlux, Reactor Netty or R2DBC.'
+    group = 'verification'
+    doLast {
+        def forbidden = ['org.springframework:spring-webflux', 'org.springframework:spring-r2dbc',
+                         'io.projectreactor.netty:', 'io.r2dbc:']
+        def offending = ['runtimeClasspath', 'auditRuntimeClasspath']
+                .collect { configurations.findByName(it) }
+                .findAll { it != null }
+                .collectMany { it.incoming.resolutionResult.allComponents.collect { c -> c.moduleVersion.toString() } }
+                .findAll { module -> forbidden.any { module.startsWith(it) } }
+                .unique()
+        if (!offending.isEmpty()) {
+            throw new GradleException("The runtime classpath must not bring the reactive stack: ${offending}")
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn verifyStackIsolation
 }
 
 def isNonStable = { String version ->
