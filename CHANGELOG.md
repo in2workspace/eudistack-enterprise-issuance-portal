@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Changed
 
 - **EUD-381 — tenancy por rol de PostgreSQL con el SDK de plataforma** (`eudistack-sdk-bom` 0.3.0, `eudistack-tenancy-web-starter`):
