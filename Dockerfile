@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 
 # --- Stage 1: build --------------------------------------------------------
-FROM docker.io/gradle:9.7.1-jdk25 AS build
+FROM docker.io/gradle:9.9.3-jdk25 AS build
 ARG SKIP_TESTS=false
 # Audit (build stage only). The credentials download the private audit starter from GitHub Packages. ENABLE_AUDIT
 # true or false decides whether the image carries the audit; left empty, it does when there is a token.
