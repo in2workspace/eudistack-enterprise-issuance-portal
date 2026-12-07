@@ -79,7 +79,10 @@ class AuditSwitchedOffIT {
         }
 
         @Test
-        void openJourney_defaultSettings_succeedsWithoutAnOutbox() throws Exception {
+        // The outbox is provisioned in the audit build (TestcontainersConfiguration), as in an environment where the
+        // audit order ran; that the service starts without it with the switches off is
+        // AuditOutboxWithoutPrivilegeIT#start_publisherOff_succeedsWithThePoolUser.
+        void openJourney_defaultSettings_writesNothingToTheOutbox() throws Exception {
             // Arrange
             TestHolder holder = TestHolder.of(new TenantId("sandbox"), holderRefs);
 
@@ -94,8 +97,8 @@ class AuditSwitchedOffIT {
 
             // Assert
             response.andExpect(status().isCreated());
-            assertThat(jdbc.sql("SELECT to_regclass('public.audit_outbox') IS NULL")
-                    .query(Boolean.class).single()).isTrue();
+            assertThat(jdbc.sql("SELECT count(*) FROM public.audit_outbox")
+                    .query(Long.class).single()).isZero();
         }
     }
 }

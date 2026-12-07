@@ -8,6 +8,7 @@ import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
 import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.security.TestHolder;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -239,7 +240,8 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
                     + "WHERE id = :id").param("id", journey).update();
 
             // Act
-            journeys.expireInactive(SANDBOX);
+            // As JourneyExpiryJob runs it: with the tenant bound, no request.
+            TestTenants.as(SANDBOX, () -> journeys.expireInactive(SANDBOX));
 
             // Assert
             assertThat(outbox()).filteredOn(event -> event.correlationId().equals(journey.toString())).last()
