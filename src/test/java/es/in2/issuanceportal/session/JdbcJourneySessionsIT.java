@@ -1,17 +1,18 @@
 package es.in2.issuanceportal.session;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.session.api.HolderRef;
 import es.in2.issuanceportal.session.api.JourneySessions;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
@@ -23,10 +24,9 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 @Import(TestcontainersConfiguration.class)
 class JdbcJourneySessionsIT extends JourneySessionsContract {
 
-    @Autowired
     private JourneySessions sessions;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
 
     @Override
     JourneySessions sessions() {
@@ -36,7 +36,7 @@ class JdbcJourneySessionsIT extends JourneySessionsContract {
     @Override
     UUID newJourney(TenantId tenant) {
         UUID id = UUID.randomUUID();
-        jdbc.sql("INSERT INTO " + tenant.schema() + ".journey (id, state, step, created_at, last_activity) "
+        jdbc.sql("INSERT INTO " + TestTenants.schema(tenant) + ".journey (id, state, step, created_at, last_activity) "
                         + "VALUES (:id, 'in_progress', 'started', now(), now())")
                 .param("id", id)
                 .update();
@@ -96,5 +96,11 @@ class JdbcJourneySessionsIT extends JourneySessionsContract {
                 .param("a", legacyA).param("b", legacyB).update();
 
         assertThat(sessions.journeyOf(SANDBOX, Holders.next())).isEmpty();
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
     }
 }

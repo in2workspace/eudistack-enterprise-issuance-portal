@@ -1,7 +1,9 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -11,7 +13,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
@@ -49,7 +50,7 @@ class PortalConfigApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
 
     /** The container is shared with the other integration tests, which expect no configuration. */
     @AfterEach
@@ -167,7 +168,7 @@ class PortalConfigApiIT {
     }
 
     private void save(TenantId tenant, String config) {
-        jdbc.sql("INSERT INTO " + tenant.schema() + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
+        jdbc.sql("INSERT INTO " + TestTenants.schema(tenant) + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
                         + "ON CONFLICT (tenant) DO UPDATE SET config = EXCLUDED.config, updated_at = now()")
                 .param("tenant", tenant.value())
                 .param("config", config)

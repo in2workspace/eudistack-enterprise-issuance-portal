@@ -6,9 +6,11 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 import com.nimbusds.jose.jwk.OctetSequenceKey;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.application.port.IncidentMailer;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,7 +26,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -116,7 +117,7 @@ class AccessTokenApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private VerifierTokenDecoders decoders;
     @MockitoBean
@@ -723,7 +724,7 @@ class AccessTokenApiIT {
     }
 
     private void save(TenantId tenant, String config) {
-        jdbc.sql("INSERT INTO " + tenant.schema() + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
+        jdbc.sql("INSERT INTO " + TestTenants.schema(tenant) + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
                         + "ON CONFLICT (tenant) DO UPDATE SET config = EXCLUDED.config, updated_at = now()")
                 .param("tenant", tenant.value())
                 .param("config", config)

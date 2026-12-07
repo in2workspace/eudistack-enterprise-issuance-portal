@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import com.eudistack.tenancy.TenantContextKeys;
 import es.in2.issuanceportal.journey.application.JourneyService;
 import es.in2.issuanceportal.journey.application.JourneyViewService;
 import es.in2.issuanceportal.session.api.HolderIdentity;
@@ -9,15 +10,14 @@ import es.in2.issuanceportal.shared.error.ProblemCode;
 import es.in2.issuanceportal.shared.error.ProblemException;
 import es.in2.issuanceportal.shared.security.HolderPrincipal;
 import es.in2.issuanceportal.shared.security.HolderRefs;
-import es.in2.issuanceportal.shared.tenant.CurrentTenant;
 import es.in2.issuanceportal.shared.tenant.TenantId;
-import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -47,8 +47,8 @@ class JourneyController {
 
     /** 201 with the journey it opened, or 200 with the one the holder already had, as {@code GET} shows it. */
     @PostMapping
-    ResponseEntity<JourneyResponse> open(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal) {
-        TenantId tenant = CurrentTenant.of(request);
+    ResponseEntity<JourneyResponse> open(@RequestAttribute(TenantContextKeys.TENANT) String tenantDomain, @AuthenticationPrincipal HolderPrincipal principal) {
+        TenantId tenant = new TenantId(tenantDomain);
         HolderIdentity identity = identityOf(tenant, principal);
         HolderRef holder = holders.of(principal);
         JourneyService.Opened opened = service.open(tenant, holder, identity, identificationMethodOf(principal));
@@ -59,13 +59,13 @@ class JourneyController {
     }
 
     @GetMapping
-    JourneyResponse current(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal) {
-        return JourneyResponse.of(views.current(CurrentTenant.of(request), holders.of(principal)));
+    JourneyResponse current(@RequestAttribute(TenantContextKeys.TENANT) String tenantDomain, @AuthenticationPrincipal HolderPrincipal principal) {
+        return JourneyResponse.of(views.current(new TenantId(tenantDomain), holders.of(principal)));
     }
 
     @PostMapping("/withdrawal")
-    JourneyResponse withdraw(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal) {
-        return JourneyResponse.of(service.cancel(CurrentTenant.of(request), holders.of(principal)));
+    JourneyResponse withdraw(@RequestAttribute(TenantContextKeys.TENANT) String tenantDomain, @AuthenticationPrincipal HolderPrincipal principal) {
+        return JourneyResponse.of(service.cancel(new TenantId(tenantDomain), holders.of(principal)));
     }
 
     /**

@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.api.JourneyProgress;
 import es.in2.issuanceportal.journey.api.JourneyWithdrawal;
@@ -20,6 +21,7 @@ import es.in2.issuanceportal.shared.security.AccessTokens;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -34,7 +36,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -54,6 +55,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -75,12 +77,9 @@ class JourneyApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
-    @Autowired
+    private AdminDatabase jdbc;
     private JourneySessions sessions;
-    @Autowired
     private JourneyProgress progress;
-    @Autowired
     private JourneyWithdrawal withdrawal;
     @Autowired
     private JourneyService journeyService;
@@ -246,7 +245,7 @@ class JourneyApiIT {
         mvc.perform(open(holder)).andExpect(status().isCreated());
 
         assertThat(journeyOf(holder)).isNotEqualTo(legacy);
-        assertThat(journeyService.expireInactive(SANDBOX)).isGreaterThanOrEqualTo(1);
+        assertThat(TestTenants.as(SANDBOX, () -> journeyService.expireInactive(SANDBOX))).isGreaterThanOrEqualTo(1);
         assertThat(journeyRow(legacy)).containsEntry("state", "withdrawn").containsEntry("withdrawal_reason", "expired");
         assertThat(sessionRows(legacy)).isZero();
     }
@@ -558,10 +557,13 @@ class JourneyApiIT {
     }
 
     @Test
+    @DisplayName("EUD-381 ES-01 — postJourney_unknownTenant_returns404ProblemOfThePlatformSdk")
     void postJourney_unknownTenant_returns404() throws Exception {
         mvc.perform(MockMvcRequestBuilders.post(JOURNEY).contextPath(CONTEXT).with(host("altia.127.0.0.1.nip.io")))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.type").value("tenant_not_found"));
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.detail").value("Unknown tenant"));
     }
 
     @Test
@@ -755,5 +757,23 @@ class JourneyApiIT {
     private static String describe(IThrowableProxy throwable) {
         return throwable == null ? "" : throwable.getClassName() + ":" + throwable.getMessage()
                 + describe(throwable.getCause());
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedProgress(JourneyProgress progress) {
+        this.progress = TestTenants.scoped(JourneyProgress.class, progress);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedWithdrawal(JourneyWithdrawal withdrawal) {
+        this.withdrawal = TestTenants.scoped(JourneyWithdrawal.class, withdrawal);
     }
 }

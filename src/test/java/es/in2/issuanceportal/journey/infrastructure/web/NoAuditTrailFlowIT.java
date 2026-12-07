@@ -3,6 +3,7 @@ package es.in2.issuanceportal.journey.infrastructure.web;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.shared.security.TestHolder;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -53,7 +54,7 @@ class NoAuditTrailFlowIT extends JourneyFlowITSupport {
             UUID journey = journeyOf(inactive);
             jdbc.sql("UPDATE \"sandbox_issuance_portal\".journey SET last_activity = now() - interval '1 hour' "
                     + "WHERE id = :id").param("id", journey).update();
-            journeys.expireInactive(SANDBOX);
+            TestTenants.as(SANDBOX, () -> journeys.expireInactive(SANDBOX));
             sendIncident().andExpect(status().isAccepted());
 
             // Assert

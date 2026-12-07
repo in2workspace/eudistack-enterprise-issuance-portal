@@ -13,6 +13,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -24,6 +26,9 @@ import java.util.stream.Collectors;
  * The module's part of {@code portal_config} in the tenant's schema, cached like the rest of the
  * configuration (design.md AD-7). A missing or invalid configuration is never cached, so a fixed row is
  * seen at once; it is logged by field, never by value.
+ *
+ * <p>The row is read in a read-only transaction, the caller's or its own: the platform SDK assumes the tenant's role
+ * only inside one, and outside it PostgreSQL refuses the table (EUD-381).
  */
 @Slf4j
 @Repository
@@ -31,14 +36,21 @@ class JdbcAuthenticSourceConfigRepository implements AuthenticSourceConfigReposi
 
     static final Duration CACHE_TTL = Duration.ofMinutes(5);
 
+    /** Table of the tenant's schema, found through the transaction's search_path. */
+    private static final String TABLE = "portal_config";
+
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final TransactionTemplate readOnly;
     private final Cache<TenantId, AuthenticSourceConfig> byTenant;
 
-    JdbcAuthenticSourceConfigRepository(JdbcClient jdbc, ObjectMapper json, Clock clock,
+    JdbcAuthenticSourceConfigRepository(JdbcClient jdbc, ObjectMapper json,
+                                        PlatformTransactionManager transactionManager, Clock clock,
                                         @Value("${issuance-portal.portal-config.cache-ttl:5m}") Duration cacheTtl) {
         this.jdbc = jdbc;
         this.json = json;
+        this.readOnly = new TransactionTemplate(transactionManager);
+        this.readOnly.setReadOnly(true);
         this.byTenant = Caffeine.newBuilder()
                 .expireAfterWrite(cacheTtl)
                 .maximumSize(1_000)
@@ -58,11 +70,12 @@ class JdbcAuthenticSourceConfigRepository implements AuthenticSourceConfigReposi
     }
 
     private Optional<AuthenticSourceConfig> load(TenantId tenant) {
-        return jdbc.sql("SELECT config::text FROM " + table(tenant) + " WHERE tenant = :tenant")
+        Optional<String> document = readOnly.execute(status -> jdbc.sql(
+                        "SELECT config::text FROM " + TABLE + " WHERE tenant = :tenant")
                 .param("tenant", tenant.value())
                 .query(String.class)
-                .optional()
-                .flatMap(document -> parse(tenant, document));
+                .optional());
+        return document.flatMap(found -> parse(tenant, found));
     }
 
     private Optional<AuthenticSourceConfig> parse(TenantId tenant, String document) {
@@ -81,10 +94,6 @@ class JdbcAuthenticSourceConfigRepository implements AuthenticSourceConfigReposi
             log.warn("Authentic source configuration of tenant {} is not valid JSON", tenant);
         }
         return Optional.empty();
-    }
-
-    private static String table(TenantId tenant) {
-        return tenant.schema() + ".portal_config";
     }
 
     private static String path(JsonMappingException e) {

@@ -8,6 +8,7 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.api.JourneyProgress;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenProvider;
@@ -25,6 +26,7 @@ import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.security.AccessTokens;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.slf4j.LoggerFactory;
@@ -32,7 +34,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -166,12 +167,10 @@ abstract class SystemIssuanceITSupport {
     @Autowired
     MockMvc mvc;
     @Autowired
-    JdbcClient jdbc;
-    @Autowired
+    AdminDatabase jdbc;
     JourneySessions sessions;
     @Autowired
     HolderRefs holderRefs;
-    @Autowired
     JourneyProgress progress;
     @Autowired
     SystemTokenProvider systemTokens;
@@ -366,5 +365,17 @@ abstract class SystemIssuanceITSupport {
                     assertThat(request.getHeaders().getHeader("Authorization").values())
                             .containsExactly("Bearer " + ACCESS_TOKEN));
         }
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedProgress(JourneyProgress progress) {
+        this.progress = TestTenants.scoped(JourneyProgress.class, progress);
     }
 }

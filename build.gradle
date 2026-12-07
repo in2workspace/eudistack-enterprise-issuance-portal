@@ -32,9 +32,34 @@ configurations {
 
 repositories {
     mavenCentral()
+    // Platform SDK (GitHub Packages): reading it needs a token with read:packages, as for the audit starter.
+    // Exclusive by module both ways: the SDK modules are only asked here, and nothing else is, so the token is not
+    // sent for other dependencies. The audit starter, also com.eudistack, keeps its own repository (gradle/audit.gradle).
+    exclusiveContent {
+        forRepositories(
+                maven {
+                    name = 'EudistackSdk'
+                    url = uri('https://maven.pkg.github.com/in2workspace/eudistack-enterprise-sdk')
+                    credentials {
+                        username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
+                        password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+                    }
+                },
+                // Temporary until SDK 0.3.0 is published (EUD-379): remove before /commit.
+                mavenLocal())
+        filter {
+            includeModuleByRegex 'com\\.eudistack', 'eudistack-.*'
+        }
+    }
 }
 
 dependencies {
+    // --- Platform SDK ---
+    // Tenancy by PostgreSQL role: tenant filter, SET LOCAL ROLE per transaction and the tenant schema migrator
+    // (conv-sdk-plataforma SDK-02, aislamiento-base-de-datos-por-rol-de-tenant.md).
+    implementation platform('com.eudistack:eudistack-sdk-bom:0.3.0')
+    implementation 'com.eudistack:eudistack-tenancy-web-starter'
+
     // --- Spring Boot Starters ---
     // WebMvc on virtual threads, not WebFlux: every step of the journey is a chain
     // of blocking calls (PostgreSQL, Verifier, Issuer) — design.md AD-1.

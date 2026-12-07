@@ -53,7 +53,7 @@ class EmailVerificationMigrationIT {
                 .dataSource(dataSource)
                 .schemas(SCHEMA)
                 .createSchemas(true)
-                .locations(TenantSchemaMigrator.LOCATION);
+                .locations("classpath:db/tenant");
         if (target != null) {
             configuration.target(target);
         }

@@ -1,6 +1,8 @@
 package es.in2.issuanceportal.shared.tenant;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,20 +16,21 @@ class JdbcTenantRegistryIT {
 
     @Autowired
     private TenantRegistry registry;
+    @Autowired
+    private AdminDatabase admin;
 
-    @Test
-    void isActive_activeTenant_returnsTrue() {
-        assertThat(registry.isActive(new TenantId("sandbox"))).isTrue();
+    /** The container is shared: the other tests expect only the tenants of the fixture. */
+    @AfterEach
+    void removeTenants() {
+        admin.sql("DELETE FROM public.tenant_registry WHERE schema_name IN ('provisioned', 'broken')").update();
     }
 
     @Test
-    void isActive_inactiveOrUnknownTenant_returnsFalse() {
-        assertThat(registry.isActive(new TenantId("retired"))).isFalse();
-        assertThat(registry.isActive(new TenantId("altia"))).isFalse();
-    }
+    void tenantsWithJourneys_mixedRegistry_listsActiveAndInactiveOnly() {
+        admin.sql("INSERT INTO public.tenant_registry (schema_name, display_name, status) VALUES "
+                + "('provisioned', 'Provisioning', 'provisioning'), ('broken', 'Failed', 'failed')").update();
 
-    @Test
-    void activeTenants_mixedRegistry_listsOnlyActive() {
-        assertThat(registry.activeTenants()).containsExactly(new TenantId("kpmg"), new TenantId("sandbox"));
+        assertThat(registry.tenantsWithJourneys())
+                .containsExactly(new TenantId("kpmg"), new TenantId("retired"), new TenantId("sandbox"));
     }
 }

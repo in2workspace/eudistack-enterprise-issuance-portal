@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.journey.infrastructure.scheduling;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.application.JourneyService;
 import es.in2.issuanceportal.session.Holders;
@@ -7,7 +8,8 @@ import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.shared.tenant.TenantId;
-import es.in2.issuanceportal.shared.tenant.TenantSchemas;
+import es.in2.issuanceportal.shared.tenant.TenantRegistry;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,7 +17,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.time.Clock;
 import java.util.Map;
@@ -32,11 +33,11 @@ class JourneyExpiryJobIT {
     @Autowired
     private JourneyService service;
     @Autowired
-    private TenantSchemas tenants;
+    private TenantRegistry tenants;
     @Autowired
     private JdbcTemplate jdbcTemplate;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private Clock clock;
 
@@ -51,7 +52,7 @@ class JourneyExpiryJobIT {
     void sweep_journeyInactiveForFifteenMinutes_withdrawsAsExpiredAndKeepsIt() {
         UUID journey = inactiveJourney();
 
-        assertThat(job().sweep(KPMG)).isTrue();
+        assertThat(sweep()).isTrue();
 
         assertThat(journeyRow(journey))
                 .containsEntry("state", "withdrawn")
@@ -66,7 +67,7 @@ class JourneyExpiryJobIT {
         jdbc.sql("UPDATE \"kpmg_issuance_portal\".journey SET state = 'completed', step = 'offer_obtained', "
                 + "completed_at = now() - interval '20 minutes' WHERE id = :id").param("id", journey).update();
 
-        assertThat(job().sweep(KPMG)).isTrue();
+        assertThat(sweep()).isTrue();
 
         assertThat(journeyRow(journey)).containsEntry("state", "completed").containsEntry("withdrawal_reason", null);
         assertThat(jdbc.sql("SELECT ended_at IS NOT NULL AND completed_at IS NOT NULL FROM \"kpmg_issuance_portal\".journey "
@@ -82,7 +83,7 @@ class JourneyExpiryJobIT {
                 + "completed_at = now() - interval '20 minutes', last_activity = now() WHERE id = :id")
                 .param("id", journey).update();
 
-        job().sweep(KPMG);
+        sweep();
 
         assertThat(journeyRow(journey)).containsEntry("state", "completed");
         assertThat(jdbc.sql("SELECT ended_at IS NULL FROM \"kpmg_issuance_portal\".journey WHERE id = :id")
@@ -99,7 +100,7 @@ class JourneyExpiryJobIT {
                         + "VALUES (:name, now() + interval '1 minute', now(), 'another-instance')")
                 .param("name", JourneyExpiryJob.LOCK_NAME).update();
 
-        assertThat(job().sweep(KPMG)).isFalse();
+        assertThat(sweep()).isFalse();
 
         assertThat(journeyRow(journey)).containsEntry("state", "in_progress");
         assertThat(sessionRows(journey)).isOne();
@@ -119,13 +120,19 @@ class JourneyExpiryJobIT {
         }
     }
 
+    /** As the job sweeps a tenant: inside its context. */
+    private boolean sweep() {
+        return TestTenants.as(KPMG, () -> job().sweep(KPMG));
+    }
+
     private JourneyExpiryJob job() {
         return new JourneyExpiryJob(service, tenants, jdbcTemplate, clock);
     }
 
     private UUID inactiveJourney() {
-        UUID id = service.open(KPMG, Holders.next(), new HolderIdentity("Lucia", "Prueba Sintetica",
-                new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), null), null).journey().id();
+        UUID id = TestTenants.as(KPMG, () -> service.open(KPMG, Holders.next(), new HolderIdentity("Lucia",
+                "Prueba Sintetica", new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), null), null))
+                .journey().id();
         jdbc.sql("UPDATE \"kpmg_issuance_portal\".journey SET last_activity = now() - interval '16 minutes' WHERE id = :id")
                 .param("id", id).update();
         return id;

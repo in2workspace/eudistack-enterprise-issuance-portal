@@ -1,6 +1,7 @@
 package es.in2.issuanceportal.authenticsource.application;
 
 import com.zaxxer.hikari.HikariDataSource;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.authenticsource.RecordingAuthenticSourceAuditTrail;
 import es.in2.issuanceportal.authenticsource.StubAdapter;
@@ -21,14 +22,16 @@ import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.session.api.HolderRef;
 import es.in2.issuanceportal.shared.error.ProblemCode;
 import es.in2.issuanceportal.shared.error.ProblemException;
+import es.in2.issuanceportal.shared.tenant.AsSandbox;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionOperations;
 
 import javax.sql.DataSource;
@@ -46,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** The transaction guarantees of the check, with the real transaction manager and PostgreSQL. */
 @SpringBootTest
+@ExtendWith(AsSandbox.class)
 @Import(TestcontainersConfiguration.class)
 class EntitlementTransactionIT {
 
@@ -55,12 +59,11 @@ class EntitlementTransactionIT {
 
     @Autowired
     private JourneyService journey;
-    @Autowired
     private JourneySessions sessions;
     @Autowired
     private TransactionOperations transactions;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private Clock clock;
 
@@ -181,7 +184,8 @@ class EntitlementTransactionIT {
         UUID journeyId = sessions.journeyOf(SANDBOX, holder).orElseThrow();
         EntitlementService checks = serviceWith(journey);
         adapter.answering(searched -> {
-            journey.cancel(SANDBOX, holder);
+            // Another request of the tenant, on the source's thread: in its own tenant context.
+            TestTenants.as(SANDBOX, () -> journey.cancel(SANDBOX, holder));
             return available();
         });
 
@@ -199,7 +203,8 @@ class EntitlementTransactionIT {
         UUID journeyId = sessions.journeyOf(SANDBOX, holder).orElseThrow();
         EntitlementService checks = serviceWith(journey);
         adapter.answering(searched -> {
-            journey.cancel(SANDBOX, holder);
+            // Another request of the tenant, on the source's thread: in its own tenant context.
+            TestTenants.as(SANDBOX, () -> journey.cancel(SANDBOX, holder));
             return SourceRequests.noRequests();
         });
 
@@ -218,5 +223,11 @@ class EntitlementTransactionIT {
     private int sessionRows(UUID journeyId) {
         return jdbc.sql("SELECT count(*) FROM \"sandbox_issuance_portal\".journey_session WHERE journey_id = :id")
                 .param("id", journeyId).query(Integer.class).single();
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
     }
 }

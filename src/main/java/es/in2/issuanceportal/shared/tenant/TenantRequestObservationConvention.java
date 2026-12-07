@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.shared.tenant;
 
+import com.eudistack.tenancy.TenantContextKeys;
 import io.micrometer.common.KeyValue;
 import io.micrometer.common.KeyValues;
 import org.springframework.http.server.observation.DefaultServerRequestObservationConvention;
@@ -18,8 +19,8 @@ public class TenantRequestObservationConvention extends DefaultServerRequestObse
 
     @Override
     public KeyValues getLowCardinalityKeyValues(ServerRequestObservationContext context) {
-        Object tenant = context.getCarrier().getAttribute(TenantFilter.ATTRIBUTE);
-        String value = tenant instanceof TenantId id ? id.value() : NONE;
+        Object tenant = context.getCarrier().getAttribute(TenantContextKeys.TENANT);
+        String value = tenant instanceof String slug ? slug : NONE;
         return super.getLowCardinalityKeyValues(context).and(KeyValue.of(TENANT_KEY, value));
     }
 }

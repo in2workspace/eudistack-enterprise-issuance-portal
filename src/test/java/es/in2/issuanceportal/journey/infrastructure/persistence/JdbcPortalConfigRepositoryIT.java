@@ -1,10 +1,12 @@
 package es.in2.issuanceportal.journey.infrastructure.persistence;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.MutableClock;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.domain.config.PortalConfig;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +18,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -41,7 +45,11 @@ class JdbcPortalConfigRepositoryIT {
             }""";
 
     @Autowired
-    private JdbcClient jdbc;
+    private JdbcClient pool;
+    @Autowired
+    private PlatformTransactionManager transactions;
+    @Autowired
+    private AdminDatabase jdbc;
     @Autowired
     private ObjectMapper json;
 
@@ -52,7 +60,7 @@ class JdbcPortalConfigRepositoryIT {
     void setUp() {
         clearRows();
         clock = new MutableClock(Instant.parse("2026-10-23T10:00:00Z"));
-        repository = new JdbcPortalConfigRepository(jdbc, json, clock, Duration.ofMinutes(5));
+        repository = new JdbcPortalConfigRepository(pool, json, transactions, clock, Duration.ofMinutes(5));
     }
 
     /** The container is shared with the other integration tests, which expect no configuration. */
@@ -67,7 +75,7 @@ class JdbcPortalConfigRepositoryIT {
     void find_validRow_returnsPublicPartAndServiceSettings() {
         save(SANDBOX, VALID);
 
-        PortalConfig config = repository.find(SANDBOX).orElseThrow();
+        PortalConfig config = find(SANDBOX).orElseThrow();
 
         assertThat(config.walletUrl()).isEqualTo("https://sandbox.stg.eudistack.net/wallet");
         assertThat(config.support().responseTime()).isEqualTo("48 horas");
@@ -82,13 +90,22 @@ class JdbcPortalConfigRepositoryIT {
     @Test
     @DisplayName("AC-01 — find_noRow_returnsEmpty")
     void find_noRow_returnsEmpty() {
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     @Test
     @DisplayName("AC-01 — find_tenantWithoutSchemaYet_returnsEmpty")
     void find_tenantWithoutSchemaYet_returnsEmpty() {
-        assertThat(repository.find(new TenantId("notyet"))).isEmpty();
+        // Activated after this instance started: the onboarding created its role, its schema comes on the next start.
+        jdbc.sql("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'role_tenant_notyet') THEN
+                        CREATE ROLE role_tenant_notyet NOLOGIN;
+                        GRANT role_tenant_notyet TO eudistack_app_user WITH INHERIT FALSE, SET TRUE;
+                    END IF;
+                END $$""").update();
+
+        assertThat(find(new TenantId("notyet"))).isEmpty();
     }
 
     @Test
@@ -96,55 +113,55 @@ class JdbcPortalConfigRepositoryIT {
     void find_walletUrlNotHttps_returnsEmpty() {
         save(SANDBOX, VALID.replace("https://sandbox.stg.eudistack.net/wallet", "http://sandbox.stg.eudistack.net/wallet"));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     @Test
     @DisplayName("ES-01 — find_wrongTypeOrNotAnObject_returnsEmpty")
     void find_wrongTypeOrNotAnObject_returnsEmpty() {
         save(SANDBOX, VALID.replace("{\"es\": {\"portal.app_name\": \"Portal de emisión\"}}", "\"texts\""));
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
 
         save(SANDBOX, "[1, 2]");
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
 
         save(SANDBOX, "null");
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     @Test
     @DisplayName("EC-01 — find_rowChangedWithinFiveMinutes_returnsCachedUntilTheyPass")
     void find_rowChangedWithinFiveMinutes_returnsCachedUntilTheyPass() {
         save(SANDBOX, VALID);
-        repository.find(SANDBOX);
+        find(SANDBOX);
         save(SANDBOX, VALID.replace("48 horas", "24 horas"));
 
         clock.advance(Duration.ofMinutes(4));
-        assertThat(repository.find(SANDBOX).orElseThrow().support().responseTime()).isEqualTo("48 horas");
+        assertThat(find(SANDBOX).orElseThrow().support().responseTime()).isEqualTo("48 horas");
 
         clock.advance(Duration.ofMinutes(1));
-        assertThat(repository.find(SANDBOX).orElseThrow().support().responseTime()).isEqualTo("24 horas");
+        assertThat(find(SANDBOX).orElseThrow().support().responseTime()).isEqualTo("24 horas");
     }
 
     @Test
     @DisplayName("EC-01 — find_missingThenLoaded_isSeenAtOnce")
     void find_missingThenLoaded_isSeenAtOnce() {
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
 
         save(SANDBOX, VALID);
 
-        assertThat(repository.find(SANDBOX)).isPresent();
+        assertThat(find(SANDBOX)).isPresent();
     }
 
     @Test
     @DisplayName("EC-01 — find_invalidThenFixed_isSeenAtOnce")
     void find_invalidThenFixed_isSeenAtOnce() {
         save(SANDBOX, VALID.replace("\"wallet_url\"", "\"no_wallet_url\""));
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
 
         save(SANDBOX, VALID);
 
-        assertThat(repository.find(SANDBOX)).isPresent();
+        assertThat(find(SANDBOX)).isPresent();
     }
 
     @Test
@@ -153,15 +170,20 @@ class JdbcPortalConfigRepositoryIT {
         save(SANDBOX, VALID);
         save(KPMG, VALID.replace("https://sandbox.stg.eudistack.net/wallet", "https://kpmg.stg.eudistack.net/wallet"));
 
-        assertThat(repository.find(SANDBOX).orElseThrow().walletUrl()).isEqualTo("https://sandbox.stg.eudistack.net/wallet");
-        assertThat(repository.find(KPMG).orElseThrow().walletUrl()).isEqualTo("https://kpmg.stg.eudistack.net/wallet");
+        assertThat(find(SANDBOX).orElseThrow().walletUrl()).isEqualTo("https://sandbox.stg.eudistack.net/wallet");
+        assertThat(find(KPMG).orElseThrow().walletUrl()).isEqualTo("https://kpmg.stg.eudistack.net/wallet");
     }
 
     private void save(TenantId tenant, String config) {
-        jdbc.sql("INSERT INTO " + tenant.schema() + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
+        jdbc.sql("INSERT INTO " + TestTenants.schema(tenant) + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
                         + "ON CONFLICT (tenant) DO UPDATE SET config = EXCLUDED.config, updated_at = now()")
                 .param("tenant", tenant.value())
                 .param("config", config)
                 .update();
+    }
+
+    /** As a request of the tenant: the repository reads inside the tenant's context, as the filter leaves it. */
+    private Optional<PortalConfig> find(TenantId tenant) {
+        return TestTenants.as(tenant, () -> repository.find(tenant));
     }
 }

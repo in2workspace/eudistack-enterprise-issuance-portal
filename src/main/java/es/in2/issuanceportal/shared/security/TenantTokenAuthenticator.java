@@ -1,11 +1,11 @@
 package es.in2.issuanceportal.shared.security;
 
+import com.eudistack.tenancy.TenantContextKeys;
 import com.nimbusds.jose.KeySourceException;
 import com.nimbusds.jose.jwk.source.RateLimitReachedException;
 import es.in2.issuanceportal.session.api.IdentifierType;
 import es.in2.issuanceportal.shared.error.ProblemCode;
 import es.in2.issuanceportal.shared.error.ProblemException;
-import es.in2.issuanceportal.shared.tenant.CurrentTenant;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -46,7 +46,9 @@ class TenantTokenAuthenticator implements AuthenticationManagerResolver<HttpServ
 
     @Override
     public AuthenticationManager resolve(HttpServletRequest request) {
-        TenantId tenant = CurrentTenant.of(request);
+        // Resolved by the platform SDK's tenant filter, which runs before Spring Security.
+        TenantId tenant = TenantId.parse(String.valueOf(request.getAttribute(TenantContextKeys.TENANT)))
+                .orElseThrow(() -> new IllegalStateException("No tenant resolved for this request"));
         return authentication -> authenticate(tenant, (BearerTokenAuthenticationToken) authentication);
     }
 

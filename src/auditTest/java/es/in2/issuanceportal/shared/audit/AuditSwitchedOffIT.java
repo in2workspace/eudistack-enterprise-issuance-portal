@@ -4,6 +4,7 @@ import com.eudistack.auditoria.application.AuditPublisher;
 import com.eudistack.auditoria.application.DisabledAuditPublisher;
 import com.eudistack.auditoria.port.AuditAccessTokenProvider;
 import com.eudistack.auditoria.port.AuditContextResolver;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail;
 import es.in2.issuanceportal.journey.application.port.IncidentAuditTrail;
@@ -19,7 +20,6 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -42,7 +42,7 @@ class AuditSwitchedOffIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private HolderRefs holderRefs;
 
