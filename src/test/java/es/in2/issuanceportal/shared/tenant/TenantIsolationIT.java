@@ -48,6 +48,8 @@ class TenantIsolationIT {
     private static final String PERMISSION_DENIED = "42501";
     private static final String UNDEFINED_TABLE = "42P01";
     private static final String POOL_USER = TestcontainersConfiguration.APP_USER;
+    /** NFR-2: the same load with 2 and with 10 tenants, more transactions at once than the pool has connections. */
+    private static final int CONCURRENT_TRANSACTIONS = 30;
     /** Extra tenants for NFR-2: only their roles, which is all a transaction of theirs needs to assume. */
     private static final List<String> EXTRA_TENANTS =
             IntStream.rangeClosed(1, 8).mapToObj(i -> "isolation%02d".formatted(i)).toList();
@@ -182,6 +184,21 @@ class TenantIsolationIT {
     }
 
     @Test
+    @DisplayName("AC-10 — tenantSchemas_migratedAtStartup_areOwnedByTheFlywayUserNotByThePool")
+    void tenantSchemas_migratedAtStartup_areOwnedByTheFlywayUserNotByThePool() {
+        for (TenantId tenant : List.of(SANDBOX, KPMG)) {
+            String schema = tenant.value() + "_issuance_portal";
+            String schemaOwner = admin.sql("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :schema")
+                    .param("schema", schema).query(String.class).single();
+            List<String> tableOwners = admin.sql("SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname = :schema")
+                    .param("schema", schema).query(String.class).list();
+
+            assertThat(schemaOwner).isEqualTo(TestcontainersConfiguration.FLYWAY_USER);
+            assertThat(tableOwners).containsExactly(TestcontainersConfiguration.FLYWAY_USER);
+        }
+    }
+
+    @Test
     @DisplayName("ES-04 — transactionWithoutTenant_tenantSchema_isDeniedAndPublicHasNoBusinessTable")
     void transactionWithoutTenant_tenantSchema_isDeniedAndPublicHasNoBusinessTable() {
         assertThat(TenantContext.current()).isEmpty();
@@ -238,30 +255,30 @@ class TenantIsolationIT {
             HikariDataSource hikari = hikari();
             int ceiling = hikari.getMaximumPoolSize();
 
-            int withTwo = connectionsAfterTransactionsOf(List.of("sandbox", "kpmg"));
+            int withTwo = connectionsAfterTransactionsOf(hikari, List.of("sandbox", "kpmg"));
             List<String> ten = new ArrayList<>(List.of("sandbox", "kpmg"));
             ten.addAll(EXTRA_TENANTS);
-            int withTen = connectionsAfterTransactionsOf(ten);
+            int withTen = connectionsAfterTransactionsOf(hikari, ten);
 
             assertThat(withTwo).isLessThanOrEqualTo(ceiling);
             assertThat(withTen).isEqualTo(withTwo);
-            assertThat(hikari.getHikariPoolMXBean().getTotalConnections()).isLessThanOrEqualTo(ceiling);
         } finally {
             dropRoles(EXTRA_TENANTS);
         }
     }
 
     /**
-     * Runs a few transactions of each tenant at once and returns the sessions the pool user holds in PostgreSQL: the
-     * physical connections, whatever the tenants.
+     * Runs the same load whatever the tenants, {@link #CONCURRENT_TRANSACTIONS} transactions at once spread over them,
+     * and returns the physical connections of the pool ({@code hikaricp.connections}). Only the number of tenants
+     * changes between two calls, so a difference could only come from them.
      */
-    private int connectionsAfterTransactionsOf(List<String> tenants) throws Exception {
-        List<String> work = new ArrayList<>();
-        for (int round = 0; round < 3; round++) {
-            work.addAll(tenants);
-        }
+    private int connectionsAfterTransactionsOf(HikariDataSource hikari, List<String> tenants) throws Exception {
+        List<String> work = IntStream.range(0, CONCURRENT_TRANSACTIONS)
+                .mapToObj(i -> tenants.get(i % tenants.size())).toList();
+        CyclicBarrier start = new CyclicBarrier(work.size());
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<String>> results = work.stream().map(slug -> threads.submit(() -> {
+                start.await();
                 String[] user = new String[1];
                 TenantContext.runWithTenant(slug, () -> user[0] = transactions.execute(status ->
                         pool.queryForObject("SELECT current_user", String.class)));
@@ -271,8 +288,7 @@ class TenantIsolationIT {
                 assertThat(results.get(i).get()).isEqualTo("role_tenant_" + work.get(i));
             }
         }
-        return admin.sql("SELECT count(*) FROM pg_stat_activity WHERE usename = :user")
-                .param("user", POOL_USER).query(Long.class).single().intValue();
+        return hikari.getHikariPoolMXBean().getTotalConnections();
     }
 
     private void createRoles(List<String> slugs) {
