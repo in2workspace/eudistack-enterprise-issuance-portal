@@ -12,7 +12,7 @@ plugins {
 group = 'com.eudistack'
 // Plain version, no SNAPSHOT: the ci job tags the release v${version}
 // and refuses to run if that tag already exists.
-version = '0.3.0'
+version = '0.4.0'
 
 java {
     toolchain {
@@ -32,9 +32,33 @@ configurations {
 
 repositories {
     mavenCentral()
+    // Platform SDK (GitHub Packages): reading it needs a token with read:packages, as for the audit starter.
+    // Exclusive by module both ways: the SDK modules are only asked here, and nothing else is, so the token is not
+    // sent for other dependencies. The audit starter, also com.eudistack, keeps its own repository (gradle/audit.gradle).
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'EudistackSdk'
+                url = uri('https://maven.pkg.github.com/in2workspace/eudistack-enterprise-sdk')
+                credentials {
+                    username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
+                    password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+                }
+            }
+        }
+        filter {
+            includeModuleByRegex 'com\\.eudistack', 'eudistack-.*'
+        }
+    }
 }
 
 dependencies {
+    // --- Platform SDK ---
+    // Tenancy by PostgreSQL role: tenant filter, SET LOCAL ROLE per transaction and the tenant schema migrator
+    // (conv-sdk-plataforma SDK-02, aislamiento-base-de-datos-por-rol-de-tenant.md).
+    implementation platform('com.eudistack:eudistack-sdk-bom:0.3.0')
+    implementation 'com.eudistack:eudistack-tenancy-web-starter'
+
     // --- Spring Boot Starters ---
     // WebMvc on virtual threads, not WebFlux: every step of the journey is a chain
     // of blocking calls (PostgreSQL, Verifier, Issuer) — design.md AD-1.
@@ -86,10 +110,8 @@ dependencies {
     implementation 'com.github.ben-manes.caffeine:caffeine'
 
     // --- Observability ---
-    implementation 'io.micrometer:micrometer-tracing-bridge-otel'
-    implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
-    runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
-    implementation 'net.logstash.logback:logstash-logback-encoder:9.0'
+    // Tracing bridge, OTLP gRPC exporter, Prometheus registry and the masked Logback base come from the SDK's
+    // eudistack-tenancy-web-starter (conv-sdk-plataforma SDK-05): none is declared here.
 
     // --- DevTools ---
     compileOnly 'org.projectlombok:lombok'
@@ -165,14 +187,6 @@ checkstyleTest {
 
 // --- Tasks ---
 
-// The version travels to the logs as service.version (conv-observability §2).
-tasks.named('processResources') {
-    inputs.property('version', version)
-    filesMatching('application.yaml') {
-        filter(org.apache.tools.ant.filters.ReplaceTokens, tokens: [version: version.toString()])
-    }
-}
-
 // Spring Boot builds both the executable jar and a "-plain" one. The image copies
 // build/libs/*.jar, so the plain jar would make that COPY ambiguous.
 tasks.named('jar') {
@@ -196,6 +210,30 @@ tasks.jacocoTestReport {
                 "**/IssuancePortalApplication.class"
         ])
     }))
+}
+
+// WebMvc on virtual threads, never the reactive stack (design.md AD-1, conv-sdk-plataforma SDK-02): what ships
+// carries neither WebFlux nor R2DBC, with the audit starter or without it.
+def verifyStackIsolation = tasks.register('verifyStackIsolation') {
+    description = 'Fails if what ships brings WebFlux, Reactor Netty or R2DBC.'
+    group = 'verification'
+    doLast {
+        def forbidden = ['org.springframework:spring-webflux', 'org.springframework:spring-r2dbc',
+                         'io.projectreactor.netty:', 'io.r2dbc:']
+        def offending = ['runtimeClasspath', 'auditRuntimeClasspath']
+                .collect { configurations.findByName(it) }
+                .findAll { it != null }
+                .collectMany { it.incoming.resolutionResult.allComponents.collect { c -> c.moduleVersion.toString() } }
+                .findAll { module -> forbidden.any { module.startsWith(it) } }
+                .unique()
+        if (!offending.isEmpty()) {
+            throw new GradleException("The runtime classpath must not bring the reactive stack: ${offending}")
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn verifyStackIsolation
 }
 
 def isNonStable = { String version ->

@@ -1,63 +1,50 @@
 package es.in2.issuanceportal.shared.audit;
 
 import es.in2.issuanceportal.IssuancePortalApplication;
+import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.shared.security.VerifierTokensConfiguration;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The service run with a database user that cannot create tables in {@code public}: with the audit publisher on and
- * no outbox, it must not start.
+ * The service with the platform's pool user, {@value TestcontainersConfiguration#APP_USER}, which has no CREATE on
+ * {@code public} (EUD-380): with the audit publisher on, it starts only where the outbox has been provisioned
+ * beforehand, because the starter creates the table only when it is missing.
  */
 @Testcontainers
 class AuditOutboxWithoutPrivilegeIT {
 
-    private static final String USER = "portal_without_create";
-    private static final String PASSWORD = "portal_without_create";
+    private static final String IMAGE = "postgres:17-alpine";
 
+    /** The platform's database without the outbox. */
     @Container
-    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine")
+    private static final PostgreSQLContainer<?> WITHOUT_OUTBOX = new PostgreSQLContainer<>(IMAGE)
             .withInitScript("db/tenant-registry.sql");
 
-    /** The tenants' schemas are created by an owner, and then everything but {@code public} is granted to the user. */
-    @BeforeAll
-    static void prepareTheDatabase() {
-        start(POSTGRES.getUsername(), POSTGRES.getPassword(), false).close();
-        JdbcClient owner = JdbcClient.create(new DriverManagerDataSource(POSTGRES.getJdbcUrl(),
-                POSTGRES.getUsername(), POSTGRES.getPassword()));
-        owner.sql("CREATE ROLE " + USER + " LOGIN PASSWORD '" + PASSWORD + "'").update();
-        owner.sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC").update();
-        owner.sql("GRANT SELECT ON ALL TABLES IN SCHEMA public TO " + USER).update();
-        List<String> schemas = owner.sql("SELECT nspname FROM pg_namespace WHERE nspname LIKE '%_issuance_portal'")
-                .query(String.class).list();
-        assertThat(schemas).isNotEmpty();
-        for (String schema : schemas) {
-            owner.sql("GRANT USAGE, CREATE ON SCHEMA \"" + schema + "\" TO " + USER).update();
-            owner.sql("GRANT ALL ON ALL TABLES IN SCHEMA \"" + schema + "\" TO " + USER).update();
-            owner.sql("GRANT ALL ON ALL SEQUENCES IN SCHEMA \"" + schema + "\" TO " + USER).update();
-        }
-    }
+    /** The same database with the outbox and its privileges provisioned, as the audit order leaves it. */
+    @Container
+    private static final PostgreSQLContainer<?> WITH_OUTBOX = new PostgreSQLContainer<>(IMAGE)
+            .withInitScripts("db/tenant-registry.sql", "db/audit-outbox/V1__public_audit_outbox.sql",
+                    "db/audit-outbox-grants.sql");
 
-    private static ConfigurableApplicationContext start(String user, String password, boolean publisher) {
+    private static ConfigurableApplicationContext start(PostgreSQLContainer<?> postgres, boolean publisher) {
         return new SpringApplicationBuilder(IssuancePortalApplication.class, VerifierTokensConfiguration.class)
                 .run("--server.port=0",
-                        "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
-                        "--spring.datasource.username=" + user,
-                        "--spring.datasource.password=" + password,
+                        "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                        "--spring.datasource.username=" + TestcontainersConfiguration.APP_USER,
+                        "--spring.datasource.password=" + TestcontainersConfiguration.APP_PASSWORD,
+                        "--spring.flyway.url=" + postgres.getJdbcUrl(),
+                        "--spring.flyway.user=" + TestcontainersConfiguration.FLYWAY_USER,
+                        "--spring.flyway.password=" + TestcontainersConfiguration.FLYWAY_PASSWORD,
                         "--auditoria.publisher.enabled=" + publisher);
     }
 
@@ -66,12 +53,9 @@ class AuditOutboxWithoutPrivilegeIT {
     class WithoutPermission {
 
         @Test
-        void start_publisherOff_succeedsWithThatUser() {
-            // Arrange
-            boolean publisher = false;
-
+        void start_publisherOff_succeedsWithThePoolUser() {
             // Act
-            try (ConfigurableApplicationContext context = start(USER, PASSWORD, publisher)) {
+            try (ConfigurableApplicationContext context = start(WITHOUT_OUTBOX, false)) {
 
                 // Assert
                 assertThat(context.isRunning()).isTrue();
@@ -80,13 +64,20 @@ class AuditOutboxWithoutPrivilegeIT {
 
         @Test
         void start_publisherOnAndNoOutbox_fails() {
-            // Arrange
-            boolean publisher = true;
-
             // Act & Assert
-            assertThatThrownBy(() -> start(USER, PASSWORD, publisher))
+            assertThatThrownBy(() -> start(WITHOUT_OUTBOX, true))
                     .rootCause()
                     .hasMessageContaining("permission denied for schema public");
+        }
+
+        @Test
+        void start_publisherOnAndOutboxProvisioned_succeedsWithThePoolUser() {
+            // Act
+            try (ConfigurableApplicationContext context = start(WITH_OUTBOX, true)) {
+
+                // Assert
+                assertThat(context.isRunning()).isTrue();
+            }
         }
     }
 }

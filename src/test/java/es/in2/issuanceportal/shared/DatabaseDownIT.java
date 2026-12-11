@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.shared;
 
+import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.security.VerifierTokensConfiguration;
@@ -50,8 +51,11 @@ class DatabaseDownIT {
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
-        registry.add("spring.datasource.username", POSTGRES::getUsername);
-        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("spring.datasource.username", () -> TestcontainersConfiguration.APP_USER);
+        registry.add("spring.datasource.password", () -> TestcontainersConfiguration.APP_PASSWORD);
+        registry.add("spring.flyway.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.flyway.user", () -> TestcontainersConfiguration.FLYWAY_USER);
+        registry.add("spring.flyway.password", () -> TestcontainersConfiguration.FLYWAY_PASSWORD);
         registry.add("spring.datasource.hikari.connection-timeout", () -> "1000");
     }
 
@@ -63,7 +67,7 @@ class DatabaseDownIT {
     @Test
     @DisplayName("EUD-275 ES-04, EUD-276 ES-05 — api_databaseDown_returns503ServiceUnavailable")
     void api_databaseDown_returns503ServiceUnavailable() throws Exception {
-        // sandbox is now in the tenant cache, kpmg is not.
+        // The SDK's tenant filter now holds the active tenants for 60 s: every request below passes it.
         TestHolder holder = TestHolder.of(new TenantId("sandbox"), holderRefs);
         mvc.perform(post("sandbox").with(holder.token())).andExpect(status().isCreated());
 
@@ -74,7 +78,8 @@ class DatabaseDownIT {
         MvcResult start = mvc.perform(post("sandbox").with(holder.token())).andReturn();
         assertServiceUnavailable(start);
         assertThat(start.getResponse().getHeader(HttpHeaders.SET_COOKIE)).isNull();
-        // Filter path: the tenant registry itself cannot be read.
+        // Another tenant, also past the filter: its first transaction cannot open either. An unreadable registry in
+        // the filter answers the SDK's own 503 (EUD-381 ES-02), tested in the SDK.
         assertServiceUnavailable(mvc.perform(get("kpmg")).andReturn());
         // EUD-276 ES-05: the portal configuration cannot be read, for GET /config nor for an incident.
         assertServiceUnavailable(mvc.perform(MockMvcRequestBuilders.get(CONFIG).contextPath(CONTEXT)

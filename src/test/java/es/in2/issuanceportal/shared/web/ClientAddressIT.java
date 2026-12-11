@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.shared.web;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.application.port.IncidentMailer;
 import org.junit.jupiter.api.AfterEach;
@@ -11,7 +12,6 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -40,7 +40,7 @@ class ClientAddressIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @MockitoBean
     private IncidentMailer mailer;
 

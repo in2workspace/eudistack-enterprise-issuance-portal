@@ -14,6 +14,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -25,6 +28,9 @@ import java.util.stream.Collectors;
  * {@code portal_config} in the tenant's schema. A valid configuration is cached, 5 minutes by default (design.md
  * AD-7), so an operator's change shows within that time without a deployment. A missing or invalid one is
  * never cached: once the tenant's row is loaded or fixed, the next request sees it.
+ *
+ * <p>The row is read in a read-only transaction, the caller's or its own: the platform SDK assumes the tenant's role
+ * only inside one, and outside it PostgreSQL refuses the table (EUD-381).
  */
 @Slf4j
 @Repository
@@ -33,14 +39,21 @@ class JdbcPortalConfigRepository implements PortalConfigRepository {
     /** PostgreSQL {@code undefined_table}. */
     private static final String UNDEFINED_TABLE = "42P01";
 
+    /** Table of the tenant's schema, found through the transaction's search_path. */
+    private static final String TABLE = "portal_config";
+
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final TransactionTemplate readOnly;
     private final Cache<TenantId, PortalConfig> byTenant;
 
-    JdbcPortalConfigRepository(JdbcClient jdbc, ObjectMapper json, Clock clock,
+    JdbcPortalConfigRepository(JdbcClient jdbc, ObjectMapper json, PlatformTransactionManager transactionManager,
+                               Clock clock,
                                @Value("${issuance-portal.portal-config.cache-ttl:5m}") Duration cacheTtl) {
         this.jdbc = jdbc;
         this.json = json;
+        this.readOnly = new TransactionTemplate(transactionManager);
+        this.readOnly.setReadOnly(true);
         this.byTenant = Caffeine.newBuilder()
                 .expireAfterWrite(cacheTtl)
                 .maximumSize(1_000)
@@ -60,14 +73,18 @@ class JdbcPortalConfigRepository implements PortalConfigRepository {
     }
 
     /**
-     * A tenant whose schema is not there yet (the schema is created on its first request) has no
-     * configuration: {@code config_unavailable}, never a 500.
+     * A tenant whose schema is not there yet (activated after this instance started: the schema is migrated on the
+     * next start) has no configuration: {@code config_unavailable}, never a 500. The undefined table is caught
+     * outside the transaction, which it has already aborted, and only when that transaction is the read's own: inside
+     * a caller's transaction it propagates, because hiding it would leave the caller working on an aborted
+     * transaction.
      */
     private Optional<PortalConfig> load(TenantId tenant) {
+        boolean ownTransaction = !TransactionSynchronizationManager.isActualTransactionActive();
         try {
-            return query(tenant);
+            return readOnly.execute(status -> query(tenant));
         } catch (BadSqlGrammarException e) {
-            if (!UNDEFINED_TABLE.equals(e.getSQLException().getSQLState())) {
+            if (!ownTransaction || !UNDEFINED_TABLE.equals(e.getSQLException().getSQLState())) {
                 throw e;
             }
             log.warn("Portal configuration of tenant {} unavailable: its table does not exist", tenant);
@@ -76,7 +93,7 @@ class JdbcPortalConfigRepository implements PortalConfigRepository {
     }
 
     private Optional<PortalConfig> query(TenantId tenant) {
-        return jdbc.sql("SELECT config::text FROM " + table(tenant) + " WHERE tenant = :tenant")
+        return jdbc.sql("SELECT config::text FROM " + TABLE + " WHERE tenant = :tenant")
                 .param("tenant", tenant.value())
                 .query(String.class)
                 .optional()
@@ -100,10 +117,6 @@ class JdbcPortalConfigRepository implements PortalConfigRepository {
             log.warn("Portal configuration of tenant {} is not valid JSON", tenant);
         }
         return Optional.empty();
-    }
-
-    private static String table(TenantId tenant) {
-        return tenant.schema() + ".portal_config";
     }
 
     private static String path(JsonMappingException e) {

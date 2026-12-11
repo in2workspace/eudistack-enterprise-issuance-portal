@@ -5,13 +5,12 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
- * A tenant identifier, valid by construction: it is safe to use as part of a SQL schema name.
+ * A tenant identifier, valid by construction. The schema and the role it maps to are the platform SDK's business:
+ * the SQL of this service never names a tenant schema, the transaction's search_path does.
  */
 public record TenantId(String value) {
 
     private static final Pattern VALID = Pattern.compile("^[a-z0-9_-]+$");
-    /** Suffix of every tenant schema of this service: {@code <tenant>_issuance_portal}. */
-    public static final String SCHEMA_SUFFIX = "_issuance_portal";
 
     public TenantId {
         if (value == null || !VALID.matcher(value).matches()) {
@@ -26,16 +25,6 @@ public record TenantId(String value) {
         }
         String normalised = candidate.trim().toLowerCase(Locale.ROOT);
         return VALID.matcher(normalised).matches() ? Optional.of(new TenantId(normalised)) : Optional.empty();
-    }
-
-    /** The tenant's schema for this service, quoted so a hyphen in the identifier stays valid SQL. */
-    public String schema() {
-        return "\"" + schemaName() + "\"";
-    }
-
-    /** The tenant's schema for this service, unquoted, for tools that quote it themselves. */
-    public String schemaName() {
-        return value + SCHEMA_SUFFIX;
     }
 
     @Override

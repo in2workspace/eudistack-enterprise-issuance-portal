@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 import es.in2.issuanceportal.RecordedAudit;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.InMemoryIssuanceApi;
 import es.in2.issuanceportal.journey.InMemoryOnboardingTickets;
@@ -34,6 +35,7 @@ import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,7 +50,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -111,13 +112,13 @@ class ConfirmationApiIT {
     static final class IssuerGate implements IssuanceApi {
 
         private final Clock clock;
-        private final JdbcClient jdbc;
+        private final AdminDatabase jdbc;
         private volatile InMemoryIssuanceApi delegate;
         private volatile CyclicBarrier bothInFlight;
         private volatile UUID probedJourney;
         private final AtomicBoolean rowLockedWhileAsked = new AtomicBoolean();
 
-        IssuerGate(Clock clock, JdbcClient jdbc) {
+        IssuerGate(Clock clock, AdminDatabase jdbc) {
             this.clock = clock;
             this.jdbc = jdbc;
             reset();
@@ -157,7 +158,7 @@ class ConfirmationApiIT {
             }
             if (probedJourney != null) {
                 try {
-                    jdbc.sql("SELECT id FROM " + tenant.schema() + ".journey WHERE id = :id FOR UPDATE NOWAIT")
+                    jdbc.sql("SELECT id FROM " + TestTenants.schema(tenant) + ".journey WHERE id = :id FOR UPDATE NOWAIT")
                             .param("id", probedJourney).query(UUID.class).optional();
                 } catch (DataAccessException _) {
                     rowLockedWhileAsked.set(true);
@@ -176,7 +177,7 @@ class ConfirmationApiIT {
     static class Issuer {
         @Bean
         @Primary
-        IssuerGate issuerGate(Clock clock, JdbcClient jdbc) {
+        IssuerGate issuerGate(Clock clock, AdminDatabase jdbc) {
             return new IssuerGate(clock, jdbc);
         }
 
@@ -192,12 +193,10 @@ class ConfirmationApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
-    @Autowired
+    private AdminDatabase jdbc;
     private JourneySessions sessions;
     @Autowired
     private HolderRefs holderRefs;
-    @Autowired
     private JourneyProgress progress;
     @Autowired
     private IssuerGate issuer;
@@ -1082,5 +1081,17 @@ class ConfirmationApiIT {
     /** Every event handed to the trail, as text: nothing personal may be in it. */
     private String recordedTrail() {
         return RecordedAudit.events(trail, Record.class).toString();
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedProgress(JourneyProgress progress) {
+        this.progress = TestTenants.scoped(JourneyProgress.class, progress);
     }
 }

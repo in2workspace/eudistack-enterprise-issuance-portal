@@ -26,9 +26,4 @@ class TenantIdTest {
     void constructor_invalidIdentifier_throws() {
         assertThatIllegalArgumentException().isThrownBy(() -> new TenantId("Sandbox"));
     }
-
-    @Test
-    void schema_anyTenant_returnsQuotedServiceSchema() {
-        assertThat(new TenantId("sandbox").schema()).isEqualTo("\"sandbox_issuance_portal\"");
-    }
 }

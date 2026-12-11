@@ -1,13 +1,14 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import com.eudistack.tenancy.TenantContextKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import es.in2.issuanceportal.journey.application.IssuanceService;
 import es.in2.issuanceportal.shared.security.HolderPrincipal;
 import es.in2.issuanceportal.shared.security.HolderRefs;
-import es.in2.issuanceportal.shared.tenant.CurrentTenant;
-import jakarta.servlet.http.HttpServletRequest;
+import es.in2.issuanceportal.shared.tenant.TenantId;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -35,9 +36,9 @@ class ConfirmationController {
      * not taken as its text.
      */
     @PostMapping
-    OfferResponse confirm(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal,
+    OfferResponse confirm(@RequestAttribute(TenantContextKeys.TENANT) String tenantDomain, @AuthenticationPrincipal HolderPrincipal principal,
                           @RequestBody(required = false) JsonNode body) {
-        return OfferResponse.of(service.confirm(CurrentTenant.of(request), holders.of(principal),
+        return OfferResponse.of(service.confirm(new TenantId(tenantDomain), holders.of(principal),
                 RequestReferences.requestIdOf(body)));
     }
 }

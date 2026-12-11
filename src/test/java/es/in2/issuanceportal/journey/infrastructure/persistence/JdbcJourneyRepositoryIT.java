@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.journey.infrastructure.persistence;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.application.port.JourneyRepository;
 import es.in2.issuanceportal.journey.domain.Journey;
@@ -8,12 +9,12 @@ import es.in2.issuanceportal.journey.domain.JourneyStep;
 import es.in2.issuanceportal.journey.domain.WithdrawalReason;
 import es.in2.issuanceportal.session.Holders;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -40,10 +41,9 @@ class JdbcJourneyRepositoryIT {
     private static final TenantId SANDBOX = new TenantId("sandbox");
     private static final TenantId KPMG = new TenantId("kpmg");
 
-    @Autowired
     private JourneyRepository repository;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private PlatformTransactionManager transactionManager;
 
@@ -181,5 +181,11 @@ class JdbcJourneyRepositoryIT {
     private static Instant now() {
         // PostgreSQL keeps microseconds.
         return Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedRepository(JourneyRepository repository) {
+        this.repository = TestTenants.scoped(JourneyRepository.class, repository);
     }
 }

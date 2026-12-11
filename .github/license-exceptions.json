@@ -45,6 +45,15 @@
       "approved_on": "2026-11-04",
       "expires_on": "2027-05-03",
       "ticket": "EUD-220"
+    },
+    {
+      "purl": "pkg:maven/com.github.jsqlparser/jsqlparser@5.3?type=jar",
+      "license": "LGPL-2.1-only, Apache-2.0",
+      "reason": "Doble licencia: se usa bajo Apache-2.0, que esta en la allowlist. El control bloquea 'LGPL-2.1-only' porque la allowlist tiene el identificador antiguo 'LGPL-2.1' y el evaluador no los trata como la misma licencia (issue ci-control-de-licencias-bloquea-lgpl-2-1-only-que-la-politica-permite). Entra con datasource-micrometer-opentelemetry 1.5.1, la observabilidad JDBC de eudistack-tenancy-web-starter del SDK 0.3.0. Es la misma excepcion que lleva el SDK (EUD-379, aprobada por el Tech Lead el 2026-12-07)",
+      "approved_by": "Pendiente: DevOps Lead (revision CODEOWNERS de la PR #42)",
+      "approved_on": "2026-12-11",
+      "expires_on": "2027-06-05",
+      "ticket": "EUD-381"
     }
   ]
 }

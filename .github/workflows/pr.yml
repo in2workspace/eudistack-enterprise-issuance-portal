@@ -27,8 +27,10 @@ jobs:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
-  # The repository is public and the audit starter private: without credentials the service must still build.
-  # No secrets here on purpose, so an import of the starter outside src/audit fails this job.
+  # The repository is public and the audit starter private: without the starter the service must still build.
+  # It only gets the read token for the platform SDK (GitHub Packages asks a token even to read it, EUD-381):
+  # with -PenableAudit=false the starter's repository and dependency are not declared, so an import of the starter
+  # outside src/audit still fails this job.
   public-build:
     name: Build without the audit library
     runs-on: ubuntu-latest
@@ -37,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The build below runs the code of the pull request: it gets no token to push or read with.
+          # The build below runs the code of the pull request: it gets no token to push with, only to read packages.
           persist-credentials: false
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6
@@ -46,6 +48,8 @@ jobs:
           java-version: '25'
       - run: chmod +x ./gradlew
       - run: ./gradlew build -PenableAudit=false --no-daemon
+        env:
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
 
   license-compliance:
     uses: in2workspace/eudistack-devops-workflows/.github/workflows/common-license-gate.yml@1335d59e67ca288d91b407996a2e4bf5bb4b092b

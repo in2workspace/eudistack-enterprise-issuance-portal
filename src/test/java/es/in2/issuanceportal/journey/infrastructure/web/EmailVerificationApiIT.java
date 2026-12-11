@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.RecordedAudit;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
@@ -27,6 +28,7 @@ import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,7 +43,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -104,12 +105,10 @@ class EmailVerificationApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
-    @Autowired
+    private AdminDatabase jdbc;
     private JourneySessions sessions;
     @Autowired
     private HolderRefs holderRefs;
-    @Autowired
     private JourneyProgress progress;
     @Autowired
     private RecordingEmailCodeMailer mailer;
@@ -1031,5 +1030,17 @@ class EmailVerificationApiIT {
     private static String describe(IThrowableProxy throwable) {
         return throwable == null ? "" : throwable.getClassName() + ":" + throwable.getMessage()
                 + describe(throwable.getCause());
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedProgress(JourneyProgress progress) {
+        this.progress = TestTenants.scoped(JourneyProgress.class, progress);
     }
 }

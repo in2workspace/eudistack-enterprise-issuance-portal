@@ -4,6 +4,7 @@ import com.eudistack.auditoria.application.AuditPublisher;
 import com.eudistack.auditoria.application.DisabledAuditPublisher;
 import com.eudistack.auditoria.port.AuditAccessTokenProvider;
 import com.eudistack.auditoria.port.AuditContextResolver;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.authenticsource.application.port.AuthenticSourceAuditTrail;
 import es.in2.issuanceportal.journey.application.port.IncidentAuditTrail;
@@ -19,7 +20,6 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -42,7 +42,7 @@ class AuditSwitchedOffIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
+    private AdminDatabase jdbc;
     @Autowired
     private HolderRefs holderRefs;
 
@@ -79,7 +79,10 @@ class AuditSwitchedOffIT {
         }
 
         @Test
-        void openJourney_defaultSettings_succeedsWithoutAnOutbox() throws Exception {
+        // The outbox is provisioned in the audit build (TestcontainersConfiguration), as in an environment where the
+        // audit order ran; that the service starts without it with the switches off is
+        // AuditOutboxWithoutPrivilegeIT#start_publisherOff_succeedsWithThePoolUser.
+        void openJourney_defaultSettings_writesNothingToTheOutbox() throws Exception {
             // Arrange
             TestHolder holder = TestHolder.of(new TenantId("sandbox"), holderRefs);
 
@@ -94,8 +97,8 @@ class AuditSwitchedOffIT {
 
             // Assert
             response.andExpect(status().isCreated());
-            assertThat(jdbc.sql("SELECT to_regclass('public.audit_outbox') IS NULL")
-                    .query(Boolean.class).single()).isTrue();
+            assertThat(jdbc.sql("SELECT count(*) FROM public.audit_outbox")
+                    .query(Long.class).single()).isZero();
         }
     }
 }

@@ -13,7 +13,6 @@ public enum ProblemCode {
     EXPIRED_CODE("expired_code", "Expired code", 400),
     TOO_MANY_ATTEMPTS("too_many_attempts", "Too many attempts", 400),
     UNAUTHENTICATED("unauthenticated", "Unauthenticated", 401),
-    TENANT_NOT_FOUND("tenant_not_found", "Tenant not found", 404),
     REQUEST_NOT_FOUND("request_not_found", "Request not found", 404),
     STEP_NOT_ALLOWED("step_not_allowed", "Step not allowed", 409),
     REQUEST_NOT_AVAILABLE("request_not_available", "Request not available", 409),

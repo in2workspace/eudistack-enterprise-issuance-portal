@@ -3,7 +3,7 @@
 
 repositories {
     // Audit starter (private GitHub Packages): reading it needs a token with read:packages. Exclusive both ways:
-    // com.eudistack is only asked here, so a public package of the same name is never taken, and nothing else is,
+    // the starter is only asked here, so a public package of the same name is never taken, and nothing else is,
     // so the token is not sent for other dependencies.
     exclusiveContent {
         forRepository {
@@ -17,7 +17,8 @@ repositories {
             }
         }
         filter {
-            includeGroup 'com.eudistack'
+            // By module: the platform SDK, also com.eudistack, comes from its own repository (build.gradle).
+            includeModule 'com.eudistack', 'auditoria-spring-boot-starter'
         }
     }
 }

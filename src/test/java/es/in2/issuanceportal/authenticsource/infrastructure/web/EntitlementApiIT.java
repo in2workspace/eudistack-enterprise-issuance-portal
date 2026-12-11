@@ -1,5 +1,6 @@
 package es.in2.issuanceportal.authenticsource.infrastructure.web;
 
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.authenticsource.StubAdapter;
 import es.in2.issuanceportal.authenticsource.domain.IdentifierType;
@@ -14,6 +15,7 @@ import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -25,7 +27,6 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
@@ -62,12 +63,10 @@ class EntitlementApiIT {
     @Autowired
     private MockMvc mvc;
     @Autowired
-    private JdbcClient jdbc;
-    @Autowired
+    private AdminDatabase jdbc;
     private JourneySessions sessions;
     @Autowired
     private HolderRefs holderRefs;
-    @Autowired
     private JourneyWithdrawal withdrawal;
     @Autowired
     private StubAdapter adapter;
@@ -211,5 +210,17 @@ class EntitlementApiIT {
             request.setServerName(SANDBOX_HOST);
             return request;
         };
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedSessions(JourneySessions sessions) {
+        this.sessions = TestTenants.scoped(JourneySessions.class, sessions);
+    }
+
+    /** Called as a request of the tenant calls it: inside that tenant's context (EUD-381). */
+    @Autowired
+    void tenantScopedWithdrawal(JourneyWithdrawal withdrawal) {
+        this.withdrawal = TestTenants.scoped(JourneyWithdrawal.class, withdrawal);
     }
 }

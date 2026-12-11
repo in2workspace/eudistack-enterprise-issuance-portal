@@ -9,7 +9,12 @@ spring:
       enabled: true
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/eudistack}
-    username: ${DB_USERNAME:admin}
+    # No default: tenant isolation rests on the pool being eudistack_app_user (NOINHERIT, owner of no schema). A
+    # superuser or schema owner would read every schema outside a tenant transaction. Without DB_USERNAME the
+    # service still starts (the SDK migrator uses the Flyway credentials), but the pool cannot connect and every
+    # request answers 503: it never connects as a privileged user. DB_URL must not carry user= or password=,
+    # because the driver would let them override DB_USERNAME and DB_PASSWORD.
+    username: ${DB_USERNAME}
     password: ${DB_PASSWORD:}
     hikari:
       # Fail fast with 503 when the database is down instead of holding the request ~30 s.
@@ -40,9 +45,24 @@ spring:
           ssl:
             enable: ${SMTP_SSL_ENABLE:false}
             checkserveridentity: true
+  # The pool is eudistack_app_user (DB_USERNAME): it only reaches a tenant's schema inside a transaction, through
+  # the SET LOCAL ROLE of the platform SDK. The tenant schemas are migrated at startup by the SDK's
+  # TenantSchemaFlywayMigrator with the Flyway user, which owns them; never by the pool, never on a request.
   flyway:
-    # Migrations run per tenant schema in TenantSchemaMigrator, never on the default schema.
+    # Spring Boot's own migration of the default schema stays off: there is nothing of this service there.
     enabled: false
+    url: ${SPRING_FLYWAY_URL:${DB_URL:jdbc:postgresql://localhost:5432/eudistack}}
+    user: ${SPRING_FLYWAY_USER:}
+    password: ${SPRING_FLYWAY_PASSWORD:}
+    locations: classpath:db/tenant
+
+eudistack:
+  tenancy:
+    # Each tenant's schema of this service: <slug>_issuance_portal.
+    schema-suffix: _issuance_portal
+    # Only health and metrics are served without tenant, as OperationalPaths: every other path, a new endpoint
+    # included, gets its tenant resolved or is refused.
+    exclude-paths: /health, /health/**, /info, /prometheus
 
 server:
   port: ${SERVER_PORT:8080}
@@ -54,8 +74,6 @@ server:
     context-path: /issuance-portal
 
 issuance-portal:
-  # Filled in from build.gradle when the resources are processed.
-  version: "@version@"
   # local, test, dev, stg or pro. No default: the service does not start without it.
   env: ${PORTAL_ENV}
   crypto:
@@ -190,23 +208,10 @@ management:
       probes:
         enabled: true
       show-details: when-authorized
-  # Trace and span ids are always created, so every log line and error carries them.
-  # Export is opt-in: in AWS the ADOT sidecar sends spans to X-Ray (conv-observability §4).
-  tracing:
-    sampling:
-      probability: ${OTEL_TRACES_SAMPLER_ARG:1.0}
-    propagation:
-      type: w3c
-  otlp:
-    tracing:
-      export:
-        enabled: ${OTEL_TRACES_EXPORT_ENABLED:false}
-      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
-  metrics:
-    distribution:
-      # p95 of each journey step is an NFR (< 300 ms).
-      percentiles-histogram:
-        http.server.requests: true
+  # Tracing, OTLP gRPC export of traces, metrics and logs, and the metrics policy (percentiles of
+  # http.server.requests, 5 s step) are the SDK's defaults (eudistack-observability-starter). Each signal is
+  # exported only when the environment turns it on: OTEL_COLLECTOR_GRPC_URL and
+  # MANAGEMENT_OTLP_{TRACING,METRICS,LOGGING}_EXPORT_ENABLED.
 
 logging:
   level:

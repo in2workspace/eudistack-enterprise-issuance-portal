@@ -1,12 +1,14 @@
 package es.in2.issuanceportal.authenticsource.infrastructure.persistence;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import es.in2.issuanceportal.AdminDatabase;
 import es.in2.issuanceportal.MutableClock;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.authenticsource.domain.IdentifierType;
 import es.in2.issuanceportal.authenticsource.domain.config.AuthenticSourceConfig;
 import es.in2.issuanceportal.authenticsource.domain.config.SourceSettings;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import es.in2.issuanceportal.shared.tenant.TestTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -23,8 +25,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import org.springframework.jdbc.BadSqlGrammarException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -56,7 +63,11 @@ class JdbcAuthenticSourceConfigRepositoryIT {
             }""";
 
     @Autowired
-    private JdbcClient jdbc;
+    private JdbcClient pool;
+    @Autowired
+    private PlatformTransactionManager transactions;
+    @Autowired
+    private AdminDatabase jdbc;
     @Autowired
     private ObjectMapper json;
 
@@ -65,7 +76,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     @BeforeEach
     void setUp() {
         clearRows();
-        repository = new JdbcAuthenticSourceConfigRepository(jdbc, json,
+        repository = new JdbcAuthenticSourceConfigRepository(pool, json, transactions,
                 new MutableClock(Instant.parse("2026-10-28T10:00:00Z")), JdbcAuthenticSourceConfigRepository.CACHE_TTL);
     }
 
@@ -80,7 +91,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_validRow_returnsTheSourceOfTheAttestationType() {
         save(SANDBOX, VALID);
 
-        AuthenticSourceConfig config = repository.find(SANDBOX).orElseThrow();
+        AuthenticSourceConfig config = find(SANDBOX).orElseThrow();
         SourceSettings source = config.source().orElseThrow();
 
         assertThat(config.loginIdentifierTypes()).containsExactlyInAnyOrder(IdentifierType.PERSONAL_ID, IdentifierType.COLEGIADO);
@@ -98,7 +109,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_rowWithoutAuthenticSource_hasNoSource() {
         save(SANDBOX, "{\"attestation_type\": \"doctorid.sd.1\"}");
 
-        assertThat(repository.find(SANDBOX).orElseThrow().source()).isEmpty();
+        assertThat(find(SANDBOX).orElseThrow().source()).isEmpty();
     }
 
     @Test
@@ -106,7 +117,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_invalidSource_returnsEmpty() {
         save(SANDBOX, VALID.replace("\"timeout_seconds\": 5", "\"timeout_seconds\": 30"));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     /** A misspelled key would otherwise leave the type without a source, which confirms every holder. */
@@ -115,7 +126,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_sourceUnderAnotherAttestationType_returnsEmpty() {
         save(SANDBOX, VALID.replace("\"doctorid.sd.1\": {", "\"doctorid.sd1\": {"));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     @Test
@@ -123,18 +134,18 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_unknownIdentifierType_returnsEmpty() {
         save(SANDBOX, VALID.replace("[\"personal_id\", \"colegiado\"]", "[\"personal_id\", \"nif\"]"));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
     }
 
     @Test
     @DisplayName("ES-03 — find_invalidThenFixed_isSeenAtOnce")
     void find_invalidThenFixed_isSeenAtOnce() {
         save(SANDBOX, VALID.replace("\"adapter\": \"simulated\",", ""));
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
 
         save(SANDBOX, VALID);
 
-        assertThat(repository.find(SANDBOX)).isPresent();
+        assertThat(find(SANDBOX)).isPresent();
     }
 
     @Test
@@ -143,12 +154,12 @@ class JdbcAuthenticSourceConfigRepositoryIT {
         save(SANDBOX, VALID);
         save(KPMG, "{\"attestation_type\": \"employee.sd.1\"}");
 
-        assertThat(repository.find(SANDBOX).orElseThrow().source()).isPresent();
-        assertThat(repository.find(KPMG).orElseThrow().source()).isEmpty();
+        assertThat(find(SANDBOX).orElseThrow().source()).isPresent();
+        assertThat(find(KPMG).orElseThrow().source()).isEmpty();
     }
 
     private void save(TenantId tenant, String config) {
-        jdbc.sql("INSERT INTO " + tenant.schema() + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
+        jdbc.sql("INSERT INTO " + TestTenants.schema(tenant) + ".portal_config (tenant, config) VALUES (:tenant, CAST(:config AS jsonb)) "
                         + "ON CONFLICT (tenant) DO UPDATE SET config = EXCLUDED.config, updated_at = now()")
                 .param("tenant", tenant.value())
                 .param("config", config)
@@ -160,7 +171,7 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_emptyMappingElement_isInvalidAndNamesTheField(CapturedOutput output) {
         save(SANDBOX, VALID.replace("\"mapping\": [", "\"mapping\": [null, "));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
         assertThat(output.getOut())
                 .contains("Authentic source configuration of tenant sandbox is invalid: "
                         + "authentic_source.doctorid.sd.1.mapping[0] is empty")
@@ -172,9 +183,43 @@ class JdbcAuthenticSourceConfigRepositoryIT {
     void find_invalidSource_logsTheFieldNeverTheValue(CapturedOutput output) {
         save(SANDBOX, VALID.replace("\"timeout_seconds\": 5", "\"timeout_seconds\": 30"));
 
-        assertThat(repository.find(SANDBOX)).isEmpty();
+        assertThat(find(SANDBOX)).isEmpty();
         assertThat(output.getOut())
                 .contains("authentic_source.doctorid.sd.1.timeout_seconds must be between 1 and 10")
                 .doesNotContain("00000001R");
+    }
+
+    @Test
+    @DisplayName("EC-01 — find_tenantWithoutSchemaYet_returnsEmpty")
+    void find_tenantWithoutSchemaYet_returnsEmpty() {
+        assertThat(find(tenantWithoutSchema())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("EC-01 — find_tenantWithoutSchemaInsideCallersTransaction_propagatesTheUndefinedTable")
+    void find_tenantWithoutSchemaInsideCallersTransaction_propagatesTheUndefinedTable() {
+        TenantId notYet = tenantWithoutSchema();
+        TransactionTemplate caller = new TransactionTemplate(transactions);
+
+        // The caller's transaction is aborted: an empty configuration would hide it until its next statement.
+        assertThatThrownBy(() -> TestTenants.as(notYet, () -> caller.execute(status -> repository.find(notYet))))
+                .isInstanceOf(BadSqlGrammarException.class);
+    }
+
+    /** Activated after this instance started: the onboarding created its role, its schema comes on the next start. */
+    private TenantId tenantWithoutSchema() {
+        jdbc.sql("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'role_tenant_notyet') THEN
+                        CREATE ROLE role_tenant_notyet NOLOGIN;
+                        GRANT role_tenant_notyet TO eudistack_app_user WITH INHERIT FALSE, SET TRUE;
+                    END IF;
+                END $$""").update();
+        return new TenantId("notyet");
+    }
+
+    /** As a request of the tenant: the repository reads inside the tenant's context, as the filter leaves it. */
+    private Optional<AuthenticSourceConfig> find(TenantId tenant) {
+        return TestTenants.as(tenant, () -> repository.find(tenant));
     }
 }

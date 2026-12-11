@@ -1,10 +1,10 @@
 package es.in2.issuanceportal.journey.infrastructure.web;
 
+import com.eudistack.tenancy.TenantContextKeys;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import es.in2.issuanceportal.journey.application.IncidentService;
 import es.in2.issuanceportal.shared.error.ProblemCode;
 import es.in2.issuanceportal.shared.error.ProblemException;
-import es.in2.issuanceportal.shared.tenant.CurrentTenant;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -47,8 +48,8 @@ class IncidentController {
      */
     @PostMapping("/api/v1/incidents")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    IncidentAccepted send(@Valid @RequestBody IncidentRequest incident, HttpServletRequest request) {
-        TenantId tenant = CurrentTenant.of(request);
+    IncidentAccepted send(@Valid @RequestBody IncidentRequest incident, @RequestAttribute(TenantContextKeys.TENANT) String tenantDomain, HttpServletRequest request) {
+        TenantId tenant = new TenantId(tenantDomain);
         Optional<Duration> retryAfter = limiter.tryConsume(request.getRemoteAddr());
         if (retryAfter.isPresent()) {
             rateLimited(tenant, request.getRemoteAddr());

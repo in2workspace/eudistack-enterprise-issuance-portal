@@ -1,6 +1,7 @@
 package es.in2.issuanceportal.shared.security;
 
-import es.in2.issuanceportal.shared.tenant.CurrentTenant;
+import com.eudistack.tenancy.TenantContextKeys;
+import es.in2.issuanceportal.shared.tenant.TenantId;
 import es.in2.issuanceportal.shared.web.OperationalPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -77,7 +78,8 @@ public class VerifierTokensConfiguration {
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {
-            String token = AccessTokens.forTenant(CurrentTenant.of(request), clock.instant()).sign();
+            String token = AccessTokens.forTenant(new TenantId((String) request.getAttribute(TenantContextKeys.TENANT)),
+                    clock.instant()).sign();
             chain.doFilter(new WithAuthorization(request, "Bearer " + token), response);
         }
     }
