@@ -11,9 +11,11 @@ import es.in2.issuanceportal.authenticsource.domain.config.InvalidSourceConfigEx
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
@@ -35,6 +37,9 @@ import java.util.stream.Collectors;
 class JdbcAuthenticSourceConfigRepository implements AuthenticSourceConfigRepository {
 
     static final Duration CACHE_TTL = Duration.ofMinutes(5);
+
+    /** PostgreSQL {@code undefined_table}. */
+    private static final String UNDEFINED_TABLE = "42P01";
 
     /** Table of the tenant's schema, found through the transaction's search_path. */
     private static final String TABLE = "portal_config";
@@ -69,12 +74,28 @@ class JdbcAuthenticSourceConfigRepository implements AuthenticSourceConfigReposi
         return loaded;
     }
 
+    /**
+     * A tenant whose schema is not there yet (activated after this instance started: the schema is migrated on the
+     * next start) has no configuration, never a 500 (EUD-381 EC-01). The undefined table is caught outside the
+     * transaction, which it has already aborted, and only when that transaction is the read's own: inside a caller's
+     * transaction it propagates, because hiding it would leave the caller working on an aborted transaction.
+     */
     private Optional<AuthenticSourceConfig> load(TenantId tenant) {
-        Optional<String> document = readOnly.execute(status -> jdbc.sql(
-                        "SELECT config::text FROM " + TABLE + " WHERE tenant = :tenant")
-                .param("tenant", tenant.value())
-                .query(String.class)
-                .optional());
+        boolean ownTransaction = !TransactionSynchronizationManager.isActualTransactionActive();
+        Optional<String> document;
+        try {
+            document = readOnly.execute(status -> jdbc.sql(
+                            "SELECT config::text FROM " + TABLE + " WHERE tenant = :tenant")
+                    .param("tenant", tenant.value())
+                    .query(String.class)
+                    .optional());
+        } catch (BadSqlGrammarException e) {
+            if (!ownTransaction || !UNDEFINED_TABLE.equals(e.getSQLException().getSQLState())) {
+                throw e;
+            }
+            log.warn("Authentic source configuration of tenant {} unavailable: its table does not exist", tenant);
+            return Optional.empty();
+        }
         return document.flatMap(found -> parse(tenant, found));
     }
 

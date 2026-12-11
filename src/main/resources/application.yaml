@@ -9,7 +9,10 @@ spring:
       enabled: true
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/eudistack}
-    username: ${DB_USERNAME:admin}
+    # No default: tenant isolation rests on the pool being eudistack_app_user (NOINHERIT, owner of no schema). A
+    # superuser or schema owner would read every schema outside a tenant transaction, so without it the service
+    # does not start.
+    username: ${DB_USERNAME}
     password: ${DB_PASSWORD:}
     hikari:
       # Fail fast with 503 when the database is down instead of holding the request ~30 s.

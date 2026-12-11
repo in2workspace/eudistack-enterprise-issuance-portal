@@ -230,6 +230,30 @@ class JourneyExpiryJobIT {
     }
 
     @Test
+    @DisplayName("EC-04 — run_registrySlugTheSdkRejects_isLoggedAndTheOthersAreStillSwept")
+    void run_registrySlugTheSdkRejects_isLoggedAndTheOthersAreStillSwept() {
+        UUID kpmgJourney = inactiveJourney(KPMG);
+        UUID sandboxJourney = inactiveJourney(SANDBOX);
+        // A slug the registry adapter accepts but the SDK does not (it must start with a letter). It sorts first.
+        jdbc.sql("INSERT INTO public.tenant_registry (schema_name, display_name, status) "
+                + "VALUES ('1acme', 'Digit first', 'active')").update();
+        try (RecordedLog log = RecordedLog.of(JourneyExpiryJob.class)) {
+            job().run();
+
+            assertThat(log.withMessage("Journey expiry failed for tenant 1acme")).singleElement()
+                    .extracting(RecordedLog.Line::tenantDomain).isNull();
+            assertThat(log.withMessage("Closed").stream().map(RecordedLog.Line::tenantDomain))
+                    .contains("kpmg", "sandbox");
+        } finally {
+            jdbc.sql("DELETE FROM public.tenant_registry WHERE schema_name = '1acme'").update();
+        }
+
+        assertThat(journeyRow(KPMG, kpmgJourney)).containsEntry("withdrawal_reason", "expired");
+        assertThat(journeyRow(SANDBOX, sandboxJourney)).containsEntry("withdrawal_reason", "expired");
+        assertThat(MDC.get(TenantContextKeys.TENANT)).isNull();
+    }
+
+    @Test
     @DisplayName("EC-05 — sweep_twoInstancesAtOnce_onlyOneTakesTheTenantsLock")
     void sweep_twoInstancesAtOnce_onlyOneTakesTheTenantsLock() throws Exception {
         UUID journey = inactiveJourney(KPMG);

@@ -26,9 +26,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -184,6 +187,35 @@ class JdbcAuthenticSourceConfigRepositoryIT {
         assertThat(output.getOut())
                 .contains("authentic_source.doctorid.sd.1.timeout_seconds must be between 1 and 10")
                 .doesNotContain("00000001R");
+    }
+
+    @Test
+    @DisplayName("EC-01 — find_tenantWithoutSchemaYet_returnsEmpty")
+    void find_tenantWithoutSchemaYet_returnsEmpty() {
+        assertThat(find(tenantWithoutSchema())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("EC-01 — find_tenantWithoutSchemaInsideCallersTransaction_propagatesTheUndefinedTable")
+    void find_tenantWithoutSchemaInsideCallersTransaction_propagatesTheUndefinedTable() {
+        TenantId notYet = tenantWithoutSchema();
+        TransactionTemplate caller = new TransactionTemplate(transactions);
+
+        // The caller's transaction is aborted: an empty configuration would hide it until its next statement.
+        assertThatThrownBy(() -> TestTenants.as(notYet, () -> caller.execute(status -> repository.find(notYet))))
+                .isInstanceOf(BadSqlGrammarException.class);
+    }
+
+    /** Activated after this instance started: the onboarding created its role, its schema comes on the next start. */
+    private TenantId tenantWithoutSchema() {
+        jdbc.sql("""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'role_tenant_notyet') THEN
+                        CREATE ROLE role_tenant_notyet NOLOGIN;
+                        GRANT role_tenant_notyet TO eudistack_app_user WITH INHERIT FALSE, SET TRUE;
+                    END IF;
+                END $$""").update();
+        return new TenantId("notyet");
     }
 
     /** As a request of the tenant: the repository reads inside the tenant's context, as the filter leaves it. */

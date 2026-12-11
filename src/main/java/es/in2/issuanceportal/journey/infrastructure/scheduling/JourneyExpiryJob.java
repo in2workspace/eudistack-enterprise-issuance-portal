@@ -57,15 +57,21 @@ public class JourneyExpiryJob {
     @Scheduled(cron = "0 * * * * *")
     public void run() {
         for (TenantId tenant : tenants.tenantsWithJourneys()) {
-            // Logged inside the tenant's context, so the failure carries its tenantDomain (EUD-381 EC-04); the context
-            // ends with the tenant and the next one starts clean.
-            TenantContext.runWithTenant(tenant.value(), () -> {
-                try {
-                    sweep(tenant);
-                } catch (RuntimeException e) {
-                    log.error("Journey expiry failed for tenant {}", tenant, e);
-                }
-            });
+            try {
+                // Logged inside the tenant's context, so the failure carries its tenantDomain (EUD-381 EC-04); the
+                // context ends with the tenant and the next one starts clean.
+                TenantContext.runWithTenant(tenant.value(), () -> {
+                    try {
+                        sweep(tenant);
+                    } catch (RuntimeException e) {
+                        log.error("Journey expiry failed for tenant {}", tenant, e);
+                    }
+                });
+            } catch (RuntimeException e) {
+                // The SDK refuses to enter the context, as for a registry slug it does not accept: logged without a
+                // tenantDomain, and the next tenant is still swept (EC-04).
+                log.error("Journey expiry failed for tenant {}: its context could not be entered", tenant, e);
+            }
         }
     }
 

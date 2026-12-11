@@ -15,6 +15,7 @@ import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
@@ -74,13 +75,16 @@ class JdbcPortalConfigRepository implements PortalConfigRepository {
     /**
      * A tenant whose schema is not there yet (activated after this instance started: the schema is migrated on the
      * next start) has no configuration: {@code config_unavailable}, never a 500. The undefined table is caught
-     * outside the transaction, which it has already aborted.
+     * outside the transaction, which it has already aborted, and only when that transaction is the read's own: inside
+     * a caller's transaction it propagates, because hiding it would leave the caller working on an aborted
+     * transaction.
      */
     private Optional<PortalConfig> load(TenantId tenant) {
+        boolean ownTransaction = !TransactionSynchronizationManager.isActualTransactionActive();
         try {
             return readOnly.execute(status -> query(tenant));
         } catch (BadSqlGrammarException e) {
-            if (!UNDEFINED_TABLE.equals(e.getSQLException().getSQLState())) {
+            if (!ownTransaction || !UNDEFINED_TABLE.equals(e.getSQLException().getSQLState())) {
                 throw e;
             }
             log.warn("Portal configuration of tenant {} unavailable: its table does not exist", tenant);
