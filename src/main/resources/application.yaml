@@ -10,8 +10,10 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/eudistack}
     # No default: tenant isolation rests on the pool being eudistack_app_user (NOINHERIT, owner of no schema). A
-    # superuser or schema owner would read every schema outside a tenant transaction, so without it the service
-    # does not start.
+    # superuser or schema owner would read every schema outside a tenant transaction. Without DB_USERNAME the
+    # service still starts (the SDK migrator uses the Flyway credentials), but the pool cannot connect and every
+    # request answers 503: it never connects as a privileged user. DB_URL must not carry user= or password=,
+    # because the driver would let them override DB_USERNAME and DB_PASSWORD.
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD:}
     hikari:
