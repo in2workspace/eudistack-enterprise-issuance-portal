@@ -36,17 +36,16 @@ repositories {
     // Exclusive by module both ways: the SDK modules are only asked here, and nothing else is, so the token is not
     // sent for other dependencies. The audit starter, also com.eudistack, keeps its own repository (gradle/audit.gradle).
     exclusiveContent {
-        forRepositories(
-                maven {
-                    name = 'EudistackSdk'
-                    url = uri('https://maven.pkg.github.com/in2workspace/eudistack-enterprise-sdk')
-                    credentials {
-                        username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
-                        password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
-                    }
-                },
-                // Temporary until SDK 0.3.0 is published (EUD-379): remove before /commit.
-                mavenLocal())
+        forRepository {
+            maven {
+                name = 'EudistackSdk'
+                url = uri('https://maven.pkg.github.com/in2workspace/eudistack-enterprise-sdk')
+                credentials {
+                    username = System.getenv('GITHUB_ACTOR') ?: findProperty('gpr.user')
+                    password = System.getenv('GITHUB_TOKEN') ?: findProperty('gpr.token')
+                }
+            }
+        }
         filter {
             includeModuleByRegex 'com\\.eudistack', 'eudistack-.*'
         }
