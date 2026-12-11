@@ -255,7 +255,7 @@ class JourneyExpiryJobIT {
 
     @Test
     @DisplayName("EC-05 — sweep_twoInstancesAtOnce_onlyOneTakesTheTenantsLock")
-    void sweep_twoInstancesAtOnce_onlyOneTakesTheTenantsLock() throws Exception {
+    void sweep_twoInstancesAtOnce_onlyOneTakesTheTenantsLock() {
         UUID journey = inactiveJourney(KPMG);
         // Two instances: each job has its own lock executor, as two tasks of the service would.
         List<JourneyExpiryJob> instances = List.of(job(), job());

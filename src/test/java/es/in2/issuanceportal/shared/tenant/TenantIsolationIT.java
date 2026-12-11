@@ -52,7 +52,7 @@ class TenantIsolationIT {
     private static final int CONCURRENT_TRANSACTIONS = 30;
     /** Extra tenants for NFR-2: only their roles, which is all a transaction of theirs needs to assume. */
     private static final List<String> EXTRA_TENANTS =
-            IntStream.rangeClosed(1, 8).mapToObj(i -> "isolation%02d".formatted(i)).toList();
+            IntStream.rangeClosed(1, 8).mapToObj("isolation%02d"::formatted).toList();
 
     @Autowired
     private DataSource dataSource;
@@ -226,12 +226,11 @@ class TenantIsolationIT {
             List<Future<Map<String, String>>> results = work.stream().map(tenant -> threads.submit(() -> {
                 start.await();
                 return TestTenants.as(tenant, () -> transactions.execute(status -> {
-                    Map<String, String> row = Map.of(
+                    return Map.of(
                             "tenant", tenant.value(),
                             "user", pool.queryForObject("SELECT current_user", String.class),
                             "rows", String.join(",", pool.queryForList("SELECT id::text FROM journey", String.class)),
                             "mdc", String.valueOf(MDC.get(TenantContextKeys.TENANT)));
-                    return row;
                 }));
             })).toList();
             for (Future<Map<String, String>> result : results) {
@@ -384,7 +383,7 @@ class TenantIsolationIT {
     private static void closeQuietly(Connection connection) {
         try {
             connection.close();
-        } catch (SQLException ignored) {
+        } catch (SQLException _) {
             // The test is over with it.
         }
     }
