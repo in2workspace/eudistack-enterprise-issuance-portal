@@ -117,6 +117,30 @@ final class RestClientIssuanceApi implements IssuanceApi {
         return run(tenant, token -> resultOf(tenant, send(tenant, token, url, null, null), processId));
     }
 
+    @Override
+    public Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+        try {
+            SystemToken token = systemTokens.tokenFor(tenant);
+            StatusBody body = http.get()
+                    .uri(issuancesUrl + "/" + processId)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token.value())
+                    .header("X-Tenant", tenant.value())
+                    .header("X-Forwarded-Host", publicHosts.hostOf(tenant))
+                    .header("X-Forwarded-Proto", "https")
+                    .exchange((req, res) -> res.getStatusCode().is2xxSuccessful() ? res.bodyTo(StatusBody.class) : null);
+            return Optional.ofNullable(body).map(StatusBody::lifeCycleStatus);
+        } catch (RuntimeException e) {
+            // Asked again in a few seconds: a failure only means "not known yet".
+            log.debug("Status of process {} of tenant {} not read: {}", processId, tenant, e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /** The only field of the process detail the portal reads. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    private record StatusBody(@com.fasterxml.jackson.annotation.JsonProperty("life_cycle_status") String lifeCycleStatus) { }
+
     /** One call to the Issuer with the bulkhead, the circuit breaker and the retries of the tenant. */
     private IssuanceResult run(TenantId tenant, Function<SystemToken, IssuanceResult> attempt) {
         SystemToken token = systemTokens.tokenFor(tenant);

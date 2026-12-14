@@ -504,6 +504,47 @@ public class IssuanceService {
         });
     }
 
+    /**
+     * Whether the attestation of a request is saved, asking the Issuer while it is not (UX CGCOM, punto 7): the QR
+     * asks every few seconds, so the holder does not have to say it. When the Issuer says the wallet accepted it
+     * ({@code ISSUED} or {@code VALID}), the request becomes saved as if the holder had declared it. The Issuer is
+     * asked outside the journey lock. Counts as activity.
+     *
+     * @return {@code true} when the request is saved
+     * @throws ProblemException {@code bad_request} for an invalid id; {@code step_not_allowed} for a request that is
+     *                          not one of the journey or has no process
+     */
+    public boolean checkSaved(TenantId tenant, HolderRef holder, String requestId) {
+        requireValid(requestId);
+        access.requireActive(tenant, holder);
+        UUID journeyId = sessions.journeyOf(tenant, holder)
+                .orElseThrow(() -> new ProblemException(ProblemCode.JOURNEY_CLOSED));
+        JourneyIssuance process = processOf(tenant, journeyId, requestId)
+                .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
+        if (process.isSaved()) {
+            return true;
+        }
+        boolean accepted = issuance.lifeCycleStatus(tenant, process.issuanceProcessId())
+                .map(status -> status.equals("ISSUED") || status.equals("VALID"))
+                .orElse(false);
+        if (!accepted) {
+            return false;
+        }
+        return Boolean.TRUE.equals(transactions.execute(status -> {
+            Journey journey = lock(tenant, journeyId);
+            if (!journey.isActive()) {
+                throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
+            }
+            JourneyIssuance current = processOf(tenant, journeyId, requestId)
+                    .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
+            if (!current.isSaved()) {
+                markSaved(tenant, journeyId, requestId, current.issuanceProcessId(),
+                        JourneyAuditTrail.SavedOrigin.ISSUER_CONFIRMED);
+            }
+            return true;
+        }));
+    }
+
     /** Sets {@code saved_at}, deletes the request's offer and onboarding address, and traces why. Journey locked. */
     private void markSaved(TenantId tenant, UUID journeyId, String requestId, UUID processId,
                            JourneyAuditTrail.SavedOrigin origin) {

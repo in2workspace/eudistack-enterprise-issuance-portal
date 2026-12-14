@@ -113,6 +113,13 @@ class IssuanceServiceTest {
                     askedInsideTransaction.compareAndSet(false, inTransaction.get());
                     return api.renewOffer(tenant, processId);
                 }
+
+                @Override
+                public java.util.Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+                    // Asked outside the journey lock, like the issuance (UX CGCOM, punto 7).
+                    askedInsideTransaction.compareAndSet(false, inTransaction.get());
+                    return api.lifeCycleStatus(tenant, processId);
+                }
             },
             (tenant, url, email, offer, expiresIn) -> {
                 ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
@@ -963,6 +970,29 @@ class IssuanceServiceTest {
             assertThat(event.result()).isEqualTo(JourneyAuditTrail.RenewalOutcome.RENEWED);
             assertThat(event.toString()).doesNotContain("openid-credential-offer");
         });
+    }
+
+    @Test
+    @DisplayName("UX CGCOM punto 7 — checkSaved_issuerSaysAccepted_savesTheRequestOnce")
+    void checkSaved_issuerSaysAccepted_savesTheRequestOnce() {
+        HolderRef holder = confirmedOnce();
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isFalse();
+
+        api.statusOf(processOf(journeyOf(holder)).orElseThrow(), "VALID");
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isTrue();
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isTrue();
+        assertThatThrownBy(() -> service.declareSaved(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.STEP_NOT_ALLOWED));
+    }
+
+    @Test
+    @DisplayName("UX CGCOM punto 7 — checkSaved_stillDraft_isNotSaved")
+    void checkSaved_stillDraft_isNotSaved() {
+        HolderRef holder = confirmedOnce();
+        api.statusOf(processOf(journeyOf(holder)).orElseThrow(), "DRAFT");
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isFalse();
     }
 
     @Test

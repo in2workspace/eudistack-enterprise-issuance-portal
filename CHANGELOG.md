@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed (hotfix/cgcom-ux-improvements, pending client approval)
 
 - **New offer while the address still works (UX review CGCOM, point 3)**: `POST /journey/offers` gives a new offer also before the delivered address expires. The onboarding address is single use, and a holder whose wallet tab closed before saving had no way on until it expired. A repeated confirmation (`POST /journey/confirmation`) still keeps the address that works.
+- **Saved without the holder saying it (UX review CGCOM, point 7)**: `GET /journey/requests/{request_id}/saved` answers `{ "saved": true|false }`. While the request is not saved it asks the Issuer for the process status (`GET /api/v1/issuances/{id}`, life-cycle status, one attempt with the system token) outside the journey lock; `ISSUED` or `VALID` makes the request saved with the new origin `issuer_confirmed`. "I have saved it" (`POST`) is unchanged.
 
 ## [0.3.0] - 2026-12-02
 
