@@ -966,15 +966,15 @@ class IssuanceServiceTest {
     }
 
     @Test
-    @DisplayName("ES-06 — newOffer_addressStillWorking_isStepNotAllowedAndNothingIsAsked")
-    void newOffer_addressStillWorking_isStepNotAllowedAndNothingIsAsked() {
+    @DisplayName("UX CGCOM punto 3 — newOffer_addressStillWorking_renewsIt")
+    void newOffer_addressStillWorking_renewsIt() {
         HolderRef holder = confirmedOnce();
-        clock.advance(Duration.ofMinutes(9));
+        clock.advance(Duration.ofMinutes(1));
 
-        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
-                ProblemCode.STEP_NOT_ALLOWED));
+        IssuanceService.Offer offer = service.newOffer(CGCOM, holder, "r1");
 
-        assertThat(api.renewals()).isEmpty();
+        assertThat(offer).isNotNull();
+        assertThat(api.renewals()).hasSize(1);
     }
 
     @Test

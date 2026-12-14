@@ -154,11 +154,12 @@ public class IssuanceService {
     }
 
     /**
-     * A new offer for a request that has its process (design.md §3.4): only once the address delivered for it
-     * expired, or none was delivered because the ticket failed. No new process is created.
+     * A new offer for a request that has its process (design.md §3.4), whether the address delivered for it
+     * expired or still works (UX CGCOM, punto 3), or none was delivered because the ticket failed. No new process
+     * is created.
      *
-     * @throws ProblemException {@code step_not_allowed} when the request has no process, is saved, or its address
-     *                          has not expired; {@code onboarding_unavailable} when the ticket cannot be obtained
+     * @throws ProblemException {@code step_not_allowed} when the request has no process or is saved;
+     *                          {@code onboarding_unavailable} when the ticket cannot be obtained
      */
     public Offer newOffer(TenantId tenant, HolderRef holder, String requestId) {
         requireValid(requestId);
@@ -171,7 +172,7 @@ public class IssuanceService {
                 throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
             }
             String address = verifiedEmail(tenant, journeyId);
-            return renewalOf(tenant, journeyId, requestId, address, settings(tenant));
+            return renewalOf(tenant, journeyId, requestId, address, settings(tenant), true);
         }));
         return renew(tenant, journeyId, renewal);
     }
@@ -224,7 +225,7 @@ public class IssuanceService {
         EntitlementRecord.Request confirmed = entitlement.request(requestId)
                 .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
         if (processOf(tenant, journeyId, requestId).isPresent()) {
-            return renewalOf(tenant, journeyId, requestId, address, settings);
+            return renewalOf(tenant, journeyId, requestId, address, settings, false);
         }
         requireAvailable(confirmed);
         Map<String, Object> payload = payload(tenant, settings, identity, confirmed.claims());
@@ -261,8 +262,13 @@ public class IssuanceService {
      * A request that has no process, is saved, is under review because the holder said its data is not correct, or
      * whose address still works is {@code step_not_allowed}: the current offer keeps serving (design.md §3.4 step 2).
      */
+    /**
+     * @param evenIfAddressWorks {@code true} for an explicit new offer (POST /journey/offers): a new address is given
+     *                           also while the previous one still works (UX CGCOM, punto 3), because the onboarding
+     *                           address is single use. A repeated confirmation keeps the address that works.
+     */
     private Renewal renewalOf(TenantId tenant, UUID journeyId, String requestId, String address,
-                              ServiceSettings settings) {
+                              ServiceSettings settings, boolean evenIfAddressWorks) {
         JourneyIssuance process = processOf(tenant, journeyId, requestId)
                 .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
         if (process.isSaved()) {
@@ -274,14 +280,17 @@ public class IssuanceService {
         if (underReview) {
             throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
         }
-        Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
-                .flatMap(section -> section.entry(requestId));
-        if (entry.isPresent() && entry.get().offerUri().isPresent()
-                && clock.instant().isBefore(deliveredAddressExpiry(entry.get()))) {
-            throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+        if (!evenIfAddressWorks) {
+            Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
+                    .flatMap(section -> section.entry(requestId));
+            if (entry.isPresent() && entry.get().offerUri().isPresent()
+                    && clock.instant().isBefore(deliveredAddressExpiry(entry.get()))) {
+                throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+            }
         }
         return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding());
     }
+
 
     /** The address the interface was given: the onboarding address in a tenant with tickets, else the offer. */
     private static Instant deliveredAddressExpiry(IssuanceRecord.Entry entry) {

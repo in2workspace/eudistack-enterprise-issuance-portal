@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed (hotfix/cgcom-ux-improvements, pending client approval)
+
+- **New offer while the address still works (UX review CGCOM, point 3)**: `POST /journey/offers` gives a new offer also before the delivered address expires. The onboarding address is single use, and a holder whose wallet tab closed before saving had no way on until it expired. A repeated confirmation (`POST /journey/confirmation`) still keeps the address that works.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

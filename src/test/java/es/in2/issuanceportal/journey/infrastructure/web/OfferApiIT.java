@@ -94,18 +94,14 @@ class OfferApiIT extends JourneyRequestsIT {
     }
 
     @Test
-    @DisplayName("ES-06 — postOffers_addressStillWorking_is409StepNotAllowedAndTheOfferKeepsServing")
-    void postOffers_addressStillWorking_is409StepNotAllowedAndTheOfferKeepsServing() throws Exception {
+    @DisplayName("UX CGCOM punto 3 — postOffers_addressStillWorking_givesANewOne")
+    void postOffers_addressStillWorking_givesANewOne() throws Exception {
         TestHolder holder = confirmedJourney();
-        String offer = entryOf(holder, "r1").offerUri().orElseThrow();
 
         mvc.perform(post(holder, OFFERS, reference("r1")))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.type").value("step_not_allowed"));
+                .andExpect(status().isOk());
 
-        assertThat(issuer.api().renewals()).isEmpty();
-        assertThat(entryOf(holder, "r1").offerUri()).contains(offer);
-        mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].offer.credential_offer_uri").value(offer));
+        assertThat(issuer.api().renewals()).hasSize(1);
     }
 
     @Test
