@@ -131,7 +131,20 @@ public class IssuanceService {
     }
 
     /** A request with its process: the new offer to ask for (design.md §3.4). */
-    private record Renewal(String requestId, UUID processId, String email, Onboarding onboarding) implements Plan {
+    private record Renewal(String requestId, UUID processId, String email, Onboarding onboarding,
+                           UUID ticketToWithdraw) implements Plan {
+
+        /** A renewal that asks for the new offer only after the ticket is withdrawn. */
+        Renewal withdrawing(UUID ticketId) {
+            return new Renewal(requestId, processId, email, onboarding, ticketId);
+        }
+    }
+
+    /**
+     * What the portal knows of a request's offer: whether it is saved and whether its onboarding ticket was seen
+     * opened.
+     */
+    public record SavedState(boolean saved, boolean opened) {
     }
 
     /**
@@ -162,6 +175,21 @@ public class IssuanceService {
      *                          {@code onboarding_unavailable} when the ticket cannot be obtained
      */
     public Offer newOffer(TenantId tenant, HolderRef holder, String requestId) {
+        return newOffer(tenant, holder, requestId, false);
+    }
+
+    /**
+     * A new offer, as {@link #newOffer(TenantId, HolderRef, String)}. With {@code onlyIfUnopened} the portal asks
+     * for it by itself, not the holder: the onboarding ticket is withdrawn first, and only when the Wallet Unit
+     * Service says nobody opened it (and nobody can any more) is the Issuer asked for the new offer. The Issuer
+     * voids the previous offer at once, even while the holder is creating the wallet. The ticket is withdrawn
+     * outside the journey lock, like every call to another system.
+     *
+     * @throws ProblemException {@code offer_not_renewed} when {@code onlyIfUnopened} and the ticket was not
+     *                          withdrawn for any reason, or the tenant has no onboarding tickets, or the request has
+     *                          no ticket id (an offer from before it was kept); nothing was renewed
+     */
+    public Offer newOffer(TenantId tenant, HolderRef holder, String requestId, boolean onlyIfUnopened) {
         requireValid(requestId);
         access.requireActive(tenant, holder);
         UUID journeyId = sessions.journeyOf(tenant, holder)
@@ -172,9 +200,79 @@ public class IssuanceService {
                 throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
             }
             String address = verifiedEmail(tenant, journeyId);
-            return renewalOf(tenant, journeyId, requestId, address, settings(tenant), true);
+            Renewal plan = renewalOf(tenant, journeyId, requestId, address, settings(tenant), true);
+            return onlyIfUnopened ? plan.withdrawing(unopenedTicket(tenant, journeyId, plan)) : plan;
         }));
-        return renew(tenant, journeyId, renewal);
+        if (renewal.ticketToWithdraw() == null) {
+            return renew(tenant, journeyId, renewal);
+        }
+        withdraw(tenant, journeyId, renewal);
+        try {
+            return renew(tenant, journeyId, renewal);
+        } catch (ProblemException e) {
+            // The Issuer was not asked, or failed, after the ticket was withdrawn: the offer shown has no live ticket.
+            if (e.problem() != ProblemCode.REQUEST_SAVED && e.problem() != ProblemCode.ONBOARDING_UNAVAILABLE) {
+                forgetOffer(tenant, journeyId, renewal);
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * The ticket to withdraw, with the journey locked. There is none to withdraw, so nothing may be renewed, in a
+     * tenant without onboarding tickets (no signal says whether the offer was opened), for an offer kept before the
+     * ticket id was, and for a ticket already seen opened.
+     */
+    private UUID unopenedTicket(TenantId tenant, UUID journeyId, Renewal plan) {
+        Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
+                .flatMap(section -> section.entry(plan.requestId()));
+        if (!plan.onboarding().enabled() || entry.isEmpty() || entry.get().ticketId() == null
+                || entry.get().ticketOpened()) {
+            throw new ProblemException(ProblemCode.OFFER_NOT_RENEWED);
+        }
+        return entry.get().ticketId();
+    }
+
+    /** Outside any transaction. Only {@code 204} lets the Issuer be asked: every other answer renews nothing. */
+    private void withdraw(TenantId tenant, UUID journeyId, Renewal plan) {
+        OnboardingTickets.Withdrawal result;
+        try {
+            result = tickets.withdraw(tenant, plan.onboarding().walletUnitServiceUrl(), plan.ticketToWithdraw());
+        } catch (OnboardingTicketException e) {
+            log.warn("Onboarding ticket of journey {} not withdrawn: {}", journeyId, e.reason());
+            throw new ProblemException(ProblemCode.OFFER_NOT_RENEWED);
+        }
+        if (result != OnboardingTickets.Withdrawal.WITHDRAWN) {
+            log.info("Onboarding ticket of journey {} not withdrawn: {}", journeyId, result);
+            if (result == OnboardingTickets.Withdrawal.OPENED) {
+                rememberOpened(tenant, journeyId, plan.requestId(), plan.ticketToWithdraw());
+            }
+            throw new ProblemException(ProblemCode.OFFER_NOT_RENEWED);
+        }
+    }
+
+    /**
+     * The ticket was withdrawn and the new offer did not come: the old offer and its ticket are dropped, as when a
+     * new ticket fails, so nobody reads the withdrawn ticket as an opened one and the next call renews. Short
+     * transaction; a failure here is only logged.
+     */
+    private void forgetOffer(TenantId tenant, UUID journeyId, Renewal plan) {
+        try {
+            transactions.executeWithoutResult(status -> {
+                Journey journey = lock(tenant, journeyId);
+                if (!journey.isActive()) {
+                    return;
+                }
+                IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
+                section.entry(plan.requestId())
+                        .filter(entry -> plan.ticketToWithdraw().equals(entry.ticketId()))
+                        .ifPresent(entry -> sessions.write(tenant, journeyId, Section.ISSUANCE,
+                                section.with(plan.requestId(),
+                                        IssuanceRecord.Entry.withKey(entry.idempotencyKey(), entry.email())).toJson()));
+            });
+        } catch (RuntimeException e) {
+            log.error("Could not drop the withdrawn offer of journey {}", journeyId, e);
+        }
     }
 
     private static void requireValid(String requestId) {
@@ -288,7 +386,7 @@ public class IssuanceService {
                 throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
             }
         }
-        return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding());
+        return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding(), null);
     }
 
 
@@ -438,7 +536,8 @@ public class IssuanceService {
         Instant onboardingExpiresAt = ticket == null ? null : ticket.expiresAt();
         sessions.write(tenant, journeyId, Section.ISSUANCE, section.with(plan.requestId(),
                 new IssuanceRecord.Entry(before.idempotencyKey(), before.email(), renewed.credentialOfferUri(),
-                        renewed.offerExpiresAt(), onboardingUrl, onboardingExpiresAt)).toJson());
+                        renewed.offerExpiresAt(), onboardingUrl, onboardingExpiresAt,
+                        ticket == null ? null : ticket.ticketId(), false)).toJson());
         if (journey.isInProgress()) {
             journey.complete(clock.instant());
             if (!journeys.update(tenant, journey, JourneyState.IN_PROGRESS)) {
@@ -510,11 +609,16 @@ public class IssuanceService {
      * ({@code ISSUED} or {@code VALID}), the request becomes saved as if the holder had declared it. The Issuer is
      * asked outside the journey lock. Counts as activity.
      *
-     * @return {@code true} when the request is saved
+     * <p>While it is not saved, it also tells whether the onboarding ticket was opened, asking the Wallet Unit
+     * Service outside the lock. A 404 before the ticket's own expiry means it was opened (the service deletes the
+     * row of an account that already exists); after the expiry it says nothing. Once seen, it is kept in the
+     * session. A failure of the Wallet Unit Service only means "not opened": it never breaks this check.
+     *
+     * @return whether the request is saved and whether its ticket was opened
      * @throws ProblemException {@code bad_request} for an invalid id; {@code step_not_allowed} for a request that is
      *                          not one of the journey or has no process
      */
-    public boolean checkSaved(TenantId tenant, HolderRef holder, String requestId) {
+    public SavedState checkSaved(TenantId tenant, HolderRef holder, String requestId) {
         requireValid(requestId);
         access.requireActive(tenant, holder);
         UUID journeyId = sessions.journeyOf(tenant, holder)
@@ -522,15 +626,15 @@ public class IssuanceService {
         JourneyIssuance process = processOf(tenant, journeyId, requestId)
                 .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
         if (process.isSaved()) {
-            return true;
+            return new SavedState(true, false);
         }
         boolean accepted = issuance.lifeCycleStatus(tenant, process.issuanceProcessId())
                 .map(status -> status.equals("ISSUED") || status.equals("VALID"))
                 .orElse(false);
         if (!accepted) {
-            return false;
+            return new SavedState(false, ticketOpened(tenant, journeyId, requestId));
         }
-        return Boolean.TRUE.equals(transactions.execute(status -> {
+        transactions.executeWithoutResult(status -> {
             Journey journey = lock(tenant, journeyId);
             if (!journey.isActive()) {
                 throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
@@ -541,8 +645,61 @@ public class IssuanceService {
                 markSaved(tenant, journeyId, requestId, current.issuanceProcessId(),
                         JourneyAuditTrail.SavedOrigin.ISSUER_CONFIRMED);
             }
-            return true;
-        }));
+        });
+        return new SavedState(true, false);
+    }
+
+    /** Whether the request's ticket was opened, remembered or just seen. Outside any transaction; never throws. */
+    private boolean ticketOpened(TenantId tenant, UUID journeyId, String requestId) {
+        try {
+            Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
+                    .flatMap(section -> section.entry(requestId));
+            if (entry.isEmpty()) {
+                return false;
+            }
+            if (entry.get().ticketOpened()) {
+                return true;
+            }
+            UUID ticketId = entry.get().ticketId();
+            Instant expiresAt = entry.get().onboardingExpiresAt();
+            Onboarding onboarding = configs.current(tenant).settings().onboarding();
+            if (ticketId == null || expiresAt == null || !onboarding.enabled()
+                    || onboarding.walletUnitServiceUrl() == null || onboarding.walletUnitServiceUrl().isBlank()) {
+                return false;
+            }
+            OnboardingTickets.Status seen = tickets.status(tenant, onboarding.walletUnitServiceUrl(), ticketId);
+            // GONE alone says nothing after the expiry: the ticket may simply have expired.
+            boolean opened = seen == OnboardingTickets.Status.OPENED
+                    || (seen == OnboardingTickets.Status.GONE && clock.instant().isBefore(expiresAt));
+            if (opened) {
+                rememberOpened(tenant, journeyId, requestId, ticketId);
+            }
+            return opened;
+        } catch (OnboardingTicketException e) {
+            log.warn("Onboarding ticket of journey {} not checked: {}", journeyId, e.reason());
+            return false;
+        } catch (RuntimeException e) {
+            log.warn("Could not tell whether the onboarding ticket of journey {} was opened", journeyId, e);
+            return false;
+        }
+    }
+
+    /** Keeps in the session that the ticket was opened, if the request still has that ticket. Never throws. */
+    private void rememberOpened(TenantId tenant, UUID journeyId, String requestId, UUID ticketId) {
+        try {
+            transactions.executeWithoutResult(status -> {
+                Journey journey = lock(tenant, journeyId);
+                if (!journey.isActive()) {
+                    return;
+                }
+                IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
+                section.entry(requestId).filter(entry -> ticketId.equals(entry.ticketId()))
+                        .ifPresent(entry -> sessions.write(tenant, journeyId, Section.ISSUANCE,
+                                section.with(requestId, entry.opened()).toJson()));
+            });
+        } catch (RuntimeException e) {
+            log.warn("Could not keep that the onboarding ticket of journey {} was opened", journeyId, e);
+        }
     }
 
     /** Sets {@code saved_at}, deletes the request's offer and onboarding address, and traces why. Journey locked. */
@@ -604,7 +761,8 @@ public class IssuanceService {
         IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
         sessions.write(tenant, journeyId, Section.ISSUANCE, section.with(prepared.requestId(),
                 new IssuanceRecord.Entry(prepared.idempotencyKey(), prepared.request().email(),
-                        issued.credentialOfferUri(), issued.offerExpiresAt(), onboardingUrl, onboardingExpiresAt))
+                        issued.credentialOfferUri(), issued.offerExpiresAt(), onboardingUrl, onboardingExpiresAt,
+                        ticket == null ? null : ticket.ticketId(), false))
                 .toJson());
         if (journey.isInProgress()) {
             journey.complete(now);

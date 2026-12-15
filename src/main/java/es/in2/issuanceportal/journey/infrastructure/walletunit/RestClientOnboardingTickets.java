@@ -20,11 +20,13 @@ import org.springframework.web.client.RestClientException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 
 /**
- * {@code POST /onboarding-tickets} of the tenant's Wallet Unit Service (EUD-8 annex {@code openapi.yaml},
+ * {@code POST /onboarding-tickets}, {@code GET} and {@code DELETE /onboarding-tickets/{ticketId}} of the tenant's
+ * Wallet Unit Service (EUD-8 annex {@code openapi.yaml},
  * {@code createOnboardingTicket}; design.md §3.4).
  *
  * <p>The call carries the system token of the tenant, never the holder's (NFR-4). It adds no tenant or forwarded
@@ -68,7 +70,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
                     .header(AUTHORIZATION, "Bearer " + token.value())
                     .body(new RequestBody(email, credentialOffer, expiresIn.toSeconds()))
                     .exchange((req, res) -> new Answer(res.getStatusCode(),
-                            res.getStatusCode().is2xxSuccessful() ? res.bodyTo(ResponseBody.class) : null));
+                            res.getStatusCode().is2xxSuccessful() ? res.bodyTo(ResponseBody.class) : null, null));
         } catch (ResourceAccessException e) {
             log.warn("The Wallet Unit Service of tenant {} did not answer: {}", tenant,
                     e.getCause() == null ? "I/O error" : e.getCause().getClass().getSimpleName());
@@ -100,14 +102,112 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
             throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
         }
         log.info("Onboarding ticket obtained for tenant {}", tenant);
-        return new OnboardingTicket(body.onboardingUrl, sentAt.plusSeconds(body.expiresIn));
+        return new OnboardingTicket(body.onboardingUrl, sentAt.plusSeconds(body.expiresIn), ticketIdOf(body.ticketId));
+    }
+
+    @Override
+    public Status status(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
+        SystemToken token = tokenFor(tenant);
+        Answer answer = send(tenant, () -> http.get()
+                .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
+                .accept(MediaType.APPLICATION_JSON)
+                .header(AUTHORIZATION, "Bearer " + token.value())
+                .exchange((req, res) -> new Answer(res.getStatusCode(), null,
+                        res.getStatusCode().is2xxSuccessful() ? res.bodyTo(StatusBody.class) : null)));
+        int code = answer.status.value();
+        if (code == 404) {
+            return Status.GONE;
+        }
+        failIfNotSuccessful(tenant, answer);
+        String value = answer.statusBody == null ? null : answer.statusBody.status;
+        if ("pending".equals(value)) {
+            return Status.PENDING;
+        }
+        if ("opened".equals(value)) {
+            return Status.OPENED;
+        }
+        log.warn("The Wallet Unit Service of tenant {} answered {} without a status it knows", tenant, code);
+        throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
+    }
+
+    @Override
+    public Withdrawal withdraw(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
+        SystemToken token = tokenFor(tenant);
+        Answer answer = send(tenant, () -> http.delete()
+                .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
+                .accept(MediaType.APPLICATION_JSON)
+                .header(AUTHORIZATION, "Bearer " + token.value())
+                .exchange((req, res) -> new Answer(res.getStatusCode(), null, null)));
+        int code = answer.status.value();
+        if (code == 204) {
+            log.info("Onboarding ticket withdrawn for tenant {}", tenant);
+            return Withdrawal.WITHDRAWN;
+        }
+        if (code == 409) {
+            return Withdrawal.OPENED;
+        }
+        if (code == 404) {
+            return Withdrawal.GONE;
+        }
+        failIfNotSuccessful(tenant, answer);
+        // Any other success is not the answer of the contract: the ticket is not known to be withdrawn.
+        log.warn("The Wallet Unit Service of tenant {} answered {} to a withdrawal", tenant, code);
+        throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
+    }
+
+    private SystemToken tokenFor(TenantId tenant) {
+        try {
+            return systemTokens.tokenFor(tenant);
+        } catch (SystemTokenUnavailableException e) {
+            log.warn("No system token of tenant {} to ask the Wallet Unit Service: {}", tenant, e.reason());
+            throw new OnboardingTicketException(Reason.SYSTEM_TOKEN_UNAVAILABLE);
+        }
+    }
+
+    private Answer send(TenantId tenant, java.util.function.Supplier<Answer> call) {
+        try {
+            return call.get();
+        } catch (ResourceAccessException e) {
+            log.warn("The Wallet Unit Service of tenant {} did not answer: {}", tenant,
+                    e.getCause() == null ? "I/O error" : e.getCause().getClass().getSimpleName());
+            throw new OnboardingTicketException(Reason.UNAVAILABLE);
+        } catch (RestClientException _) {
+            log.warn("The Wallet Unit Service of tenant {} sent a response that cannot be read", tenant);
+            throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
+        }
+    }
+
+    /** A 401 invalidates the cached token; any other failure becomes a reason. A 2xx passes. */
+    private void failIfNotSuccessful(TenantId tenant, Answer answer) {
+        if (answer.status.is2xxSuccessful()) {
+            return;
+        }
+        int status = answer.status.value();
+        log.warn("The Wallet Unit Service of tenant {} answered {}", tenant, status);
+        if (status == 401) {
+            systemTokens.invalidate(tenant);
+            throw new OnboardingTicketException(Reason.NOT_AUTHORIZED);
+        }
+        throw new OnboardingTicketException(answer.status.is4xxClientError() ? Reason.REJECTED : Reason.UNAVAILABLE);
+    }
+
+    /** The id is optional for the reader: a service that sends none, or one that is not a UUID, gives a ticket without it. */
+    private static UUID ticketIdOf(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value);
+        } catch (IllegalArgumentException _) {
+            return null;
+        }
     }
 
     private static String stripTrailingSlash(String url) {
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 
-    private record Answer(HttpStatusCode status, ResponseBody body) {
+    private record Answer(HttpStatusCode status, ResponseBody body, StatusBody statusBody) {
     }
 
     /** The body of {@code POST /onboarding-tickets}. It holds the email and the offer. */
@@ -124,11 +224,16 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record ResponseBody(@JsonProperty("onboardingUrl") String onboardingUrl,
-                                @JsonProperty("expiresIn") Long expiresIn) {
+                                @JsonProperty("expiresIn") Long expiresIn,
+                                @JsonProperty("ticketId") String ticketId) {
 
         @Override
         public String toString() {
             return "ResponseBody[expiresIn=" + expiresIn + "]";
         }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StatusBody(@JsonProperty("status") String status) {
     }
 }

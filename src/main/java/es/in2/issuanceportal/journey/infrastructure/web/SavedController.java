@@ -34,10 +34,13 @@ class SavedController {
     @GetMapping("/{requestId}/saved")
     SavedState checkSaved(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal,
                           @PathVariable("requestId") String requestId) {
-        return new SavedState(service.checkSaved(CurrentTenant.of(request), holders.of(principal), requestId));
+        IssuanceService.SavedState state = service.checkSaved(CurrentTenant.of(request), holders.of(principal),
+                requestId);
+        return new SavedState(state.saved(), state.opened());
     }
 
-    record SavedState(boolean saved) { }
+    /** {@code opened}: the holder opened the onboarding address, in the phone or in this computer. */
+    record SavedState(boolean saved, boolean opened) { }
 
     @PostMapping("/{requestId}/saved")
     @ResponseStatus(HttpStatus.NO_CONTENT)

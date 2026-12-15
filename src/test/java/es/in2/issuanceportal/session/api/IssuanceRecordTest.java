@@ -70,7 +70,7 @@ class IssuanceRecordTest {
         assertThat(twoRequests().toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret", KEY.toString())
                 .contains("r1", "r2");
         assertThat(complete().toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret").contains(KEY.toString());
-        assertThat(new IssuanceRecord.EntryDocument(KEY, EMAIL, OFFER, OFFER_EXPIRY, ONBOARDING, ONBOARDING_EXPIRY)
+        assertThat(new IssuanceRecord.EntryDocument(KEY, EMAIL, OFFER, OFFER_EXPIRY, ONBOARDING, ONBOARDING_EXPIRY, null, null)
                 .toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret");
     }
 

@@ -38,6 +38,33 @@ class SavedApiIT extends JourneyRequestsIT {
     }
 
     @Test
+    @DisplayName("QR opened — getSaved_answersSavedAndOpened_andRemembersOpened")
+    void getSaved_answersSavedAndOpened_andRemembersOpened() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(false));
+        tickets.open(entryOf(holder, "r1").ticketId());
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(true));
+        tickets.failStatusWith(es.in2.issuanceportal.journey.application.port.OnboardingTicketException.Reason.UNAVAILABLE);
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.opened").value(true));
+    }
+
+    @Test
+    @DisplayName("QR opened — getSaved_walletUnitServiceDown_isOpenedFalseAndNeverAnError")
+    void getSaved_walletUnitServiceDown_isOpenedFalseAndNeverAnError() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+        tickets.failStatusWith(es.in2.issuanceportal.journey.application.port.OnboardingTicketException.Reason.UNAVAILABLE);
+
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(false));
+    }
+
+    @Test
     @DisplayName("AC-05 — postSaved_requestInOffer_is204SavesItDeletesItsOfferAndNeverCallsTheIssuer")
     void postSaved_requestInOffer_is204SavesItDeletesItsOfferAndNeverCallsTheIssuer() throws Exception {
         configure(CONFIG_WITH_ONBOARDING);

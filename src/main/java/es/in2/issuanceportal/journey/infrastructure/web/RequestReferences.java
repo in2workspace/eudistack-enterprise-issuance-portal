@@ -11,6 +11,7 @@ import es.in2.issuanceportal.shared.error.ProblemException;
 final class RequestReferences {
 
     private static final String REQUEST_ID = "request_id";
+    private static final String ONLY_IF_UNOPENED = "only_if_unopened";
 
     private RequestReferences() {
     }
@@ -22,5 +23,21 @@ final class RequestReferences {
             throw new ProblemException(ProblemCode.BAD_REQUEST);
         }
         return requestId.asText();
+    }
+
+    /**
+     * The optional {@code only_if_unopened} of a new offer: {@code false} when absent or null.
+     *
+     * @throws ProblemException {@code bad_request} for a value that is not a boolean
+     */
+    static boolean onlyIfUnopenedOf(JsonNode body) {
+        JsonNode flag = body == null ? null : body.get(ONLY_IF_UNOPENED);
+        if (flag == null || flag.isNull()) {
+            return false;
+        }
+        if (!flag.isBoolean()) {
+            throw new ProblemException(ProblemCode.BAD_REQUEST);
+        }
+        return flag.asBoolean();
     }
 }
