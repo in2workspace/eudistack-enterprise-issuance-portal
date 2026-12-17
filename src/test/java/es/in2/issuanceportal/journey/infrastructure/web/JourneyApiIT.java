@@ -17,7 +17,7 @@ import es.in2.issuanceportal.session.api.JourneySessions;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.AccessTokens;
-import es.in2.issuanceportal.shared.security.PersonRefs;
+import es.in2.issuanceportal.shared.security.HolderPrincipal;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
@@ -135,7 +135,7 @@ class JourneyApiIT {
         assertThat(identity.personalIdentifier()).isEqualTo(
                 new PersonalIdentifier(IdentifierType.PERSONAL_ID, AccessTokens.PERSONAL_NUMBER));
         assertThat(identity.personRefIfKnown())
-                .contains(PersonRefs.of(AccessTokens.issuerOf(SANDBOX), holder.subject()));
+                .contains(holderRefs.personRefOf(new HolderPrincipal(AccessTokens.issuerOf(SANDBOX), holder.subject(), null, null, null, null, List.of(), null)));
     }
 
     @Test

@@ -10,7 +10,6 @@ import es.in2.issuanceportal.shared.error.ProblemCode;
 import es.in2.issuanceportal.shared.error.ProblemException;
 import es.in2.issuanceportal.shared.security.HolderPrincipal;
 import es.in2.issuanceportal.shared.security.HolderRefs;
-import es.in2.issuanceportal.shared.security.PersonRefs;
 import es.in2.issuanceportal.shared.tenant.CurrentTenant;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import jakarta.servlet.http.HttpServletRequest;
@@ -74,7 +73,7 @@ class JourneyController {
      * The identity the journey is opened with. A valid token without it cannot open one (ac.md decision 6, ES-03): the
      * warning names the tenant and never the holder.
      */
-    private static HolderIdentity identityOf(TenantId tenant, HolderPrincipal principal) {
+    private HolderIdentity identityOf(TenantId tenant, HolderPrincipal principal) {
         if (isBlank(principal.givenName()) || isBlank(principal.familyName())
                 || isBlank(principal.personalAdministrativeNumber())) {
             log.warn("A valid token of tenant {} lacks given_name, family_name or personal_administrative_number:"
@@ -87,12 +86,12 @@ class JourneyController {
     }
 
     /** Only a login with a personal identifier (certificate or DNIe) says who the person is. */
-    private static String personRefOf(HolderPrincipal principal) {
+    private String personRefOf(HolderPrincipal principal) {
         if (principal.personalIdentifierType() != IdentifierType.PERSONAL_ID || isBlank(principal.issuer())
                 || isBlank(principal.subject())) {
             return null;
         }
-        return PersonRefs.of(principal.issuer(), principal.subject());
+        return holders.personRefOf(principal);
     }
 
     private static String identificationMethodOf(HolderPrincipal principal) {
