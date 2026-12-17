@@ -136,6 +136,7 @@ class SimulatedAuthenticSourceAdapterTest {
         available.put("renewal", true);
         available.put("requested_by", "Secretaría");
         available.put("requested_at", "2026-10-01T09:00:00Z");
+        available.put("issued_at", "2026-10-20T10:00:00Z");
         available.put("display_identifier", "280000001");
         available.put("organization", "Colegio de Prueba");
         available.put("attributes", Map.of("medical_speciality", List.of("Cardiología", "Medicina interna")));
@@ -152,6 +153,8 @@ class SimulatedAuthenticSourceAdapterTest {
         assertThat(second.renewal()).isTrue();
         assertThat(second.requestedBy()).isEqualTo("Secretaría");
         assertThat(second.requestedAt()).isEqualTo(Instant.parse("2026-10-01T09:00:00Z"));
+        assertThat(second.issuedAt()).isEqualTo(Instant.parse("2026-10-20T10:00:00Z"));
+        assertThat(found.getFirst().issuedAt()).isNull();
         assertThat(second.displayIdentifier()).isEqualTo("280000001");
         assertThat(second.organization()).isEqualTo("Colegio de Prueba");
         assertThat(second.attributes()).containsEntry("medical_speciality", List.of("Cardiología", "Medicina interna"));

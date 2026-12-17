@@ -16,6 +16,7 @@ import es.in2.issuanceportal.journey.application.port.OnboardingTickets;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenUnavailableException;
 import es.in2.issuanceportal.journey.domain.IncompletePlacementException;
 import es.in2.issuanceportal.journey.domain.IssuancePayload;
+import es.in2.issuanceportal.journey.domain.EmailVerification;
 import es.in2.issuanceportal.journey.domain.Journey;
 import es.in2.issuanceportal.journey.domain.JourneyIssuance;
 import es.in2.issuanceportal.journey.domain.JourneyState;
@@ -126,17 +127,17 @@ public class IssuanceService {
     }
 
     /** A request without a process: the issuance to ask for. */
-    private record Prepared(UUID idempotencyKey, IssuanceRequest request, Onboarding onboarding, String requestId)
-            implements Plan {
+    private record Prepared(UUID idempotencyKey, IssuanceRequest request, Onboarding onboarding, String requestId,
+                            String personRef) implements Plan {
     }
 
     /** A request with its process: the new offer to ask for (design.md §3.4). */
     private record Renewal(String requestId, UUID processId, String email, Onboarding onboarding,
-                           UUID ticketToWithdraw) implements Plan {
+                           UUID ticketToWithdraw, String personRef) implements Plan {
 
         /** A renewal that asks for the new offer only after the ticket is withdrawn. */
         Renewal withdrawing(UUID ticketId) {
-            return new Renewal(requestId, processId, email, onboarding, ticketId);
+            return new Renewal(requestId, processId, email, onboarding, ticketId, personRef);
         }
     }
 
@@ -211,7 +212,8 @@ public class IssuanceService {
             return renew(tenant, journeyId, renewal);
         } catch (ProblemException e) {
             // The Issuer was not asked, or failed, after the ticket was withdrawn: the offer shown has no live ticket.
-            if (e.problem() != ProblemCode.REQUEST_SAVED && e.problem() != ProblemCode.ONBOARDING_UNAVAILABLE) {
+            if (e.problem() != ProblemCode.REQUEST_SAVED && e.problem() != ProblemCode.ONBOARDING_UNAVAILABLE
+                    && e.problem() != ProblemCode.EMAIL_OF_ANOTHER_PERSON) {
                 forgetOffer(tenant, journeyId, renewal);
             }
             throw e;
@@ -285,8 +287,10 @@ public class IssuanceService {
         String requestId = prepared.requestId();
         IssuanceResult issued = request(tenant, journeyId, prepared);
         boolean ticketNeeded = prepared.onboarding().enabled();
+        AtomicBoolean emailOfAnotherPerson = new AtomicBoolean();
         OnboardingTicket ticket = ticketNeeded
-                ? requestTicket(tenant, journeyId, prepared.onboarding(), prepared.request().email(), issued) : null;
+                ? requestTicket(tenant, journeyId, prepared.onboarding(), prepared.request().email(),
+                        prepared.personRef(), issued, emailOfAnotherPerson) : null;
         JourneyAuditTrail.IssuanceOutcome outcome = ticketNeeded && ticket == null
                 ? JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED : JourneyAuditTrail.IssuanceOutcome.ISSUED;
         AtomicBoolean repeated = new AtomicBoolean();
@@ -302,7 +306,17 @@ public class IssuanceService {
             }
         }
         // The process is kept, the offer is not given: without the ticket the holder could not use it in the wallet.
-        return offer.orElseThrow(() -> new ProblemException(ProblemCode.ONBOARDING_UNAVAILABLE));
+        return offer.orElseThrow(() -> ticketFailure(tenant, journeyId, requestId, emailOfAnotherPerson.get()));
+    }
+
+    /** The answer when the offer is not given for lack of a ticket, after the process was kept. */
+    private ProblemException ticketFailure(TenantId tenant, UUID journeyId, String requestId,
+                                           boolean emailOfAnotherPerson) {
+        if (!emailOfAnotherPerson) {
+            return new ProblemException(ProblemCode.ONBOARDING_UNAVAILABLE);
+        }
+        undoEmailVerification(tenant, journeyId, requestId);
+        return new ProblemException(ProblemCode.EMAIL_OF_ANOTHER_PERSON);
     }
 
     /**
@@ -340,7 +354,7 @@ public class IssuanceService {
                     section.with(requestId, IssuanceRecord.Entry.withKey(key, address)).toJson());
         }
         return new Prepared(key, new IssuanceRequest(settings.attestationType(), payload, address,
-                DELIVERY, GRANT_TYPE), settings.onboarding(), requestId);
+                DELIVERY, GRANT_TYPE), settings.onboarding(), requestId, identity.personRef());
     }
 
     private Optional<JourneyIssuance> processOf(TenantId tenant, UUID journeyId, String requestId) {
@@ -386,7 +400,8 @@ public class IssuanceService {
                 throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
             }
         }
-        return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding(), null);
+        return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding(), null,
+                identity(tenant, journeyId).personRef());
     }
 
 
@@ -445,9 +460,11 @@ public class IssuanceService {
      * before it, gives no ticket: the process the Issuer created stays for the next attempt.
      *
      * @return the ticket, or {@code null} when it was not created
+     * @param emailOfAnotherPerson set when the failure is the Wallet Unit Service saying the email is in the account
+     *                             of another person
      */
     private OnboardingTicket requestTicket(TenantId tenant, UUID journeyId, Onboarding onboarding, String email,
-                                           IssuanceResult issued) {
+                                           String personRef, IssuanceResult issued, AtomicBoolean emailOfAnotherPerson) {
         Duration expiresIn = Duration.between(clock.instant(), issued.offerExpiresAt()).minus(TICKET_MARGIN);
         if (expiresIn.compareTo(Duration.ofSeconds(1)) < 0) {
             log.warn("Offer of journey {} has too little life left for an onboarding ticket: not requested", journeyId);
@@ -456,13 +473,42 @@ public class IssuanceService {
         }
         try {
             OnboardingTicket ticket = tickets.request(tenant, onboarding.walletUnitServiceUrl(),
-                    email, issued.credentialOfferUri(), expiresIn);
+                    email, issued.credentialOfferUri(), expiresIn, personRef);
             traceTicket(tenant, journeyId, JourneyAuditTrail.TicketOutcome.CREATED);
             return ticket;
         } catch (OnboardingTicketException e) {
             log.warn("Onboarding ticket of journey {} not created: {}", journeyId, e.reason());
             traceTicket(tenant, journeyId, JourneyAuditTrail.TicketOutcome.FAILED);
+            emailOfAnotherPerson.set(e.reason() == OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
             return null;
+        }
+    }
+
+    /**
+     * The holder must write another email: the verification ends as not verified and the verified email is dropped.
+     * The request's key is dropped too, because a journey with a key cannot send a code (EC-12); the process at the
+     * Issuer stays, so the next confirmation renews its offer instead of issuing again. A failure is logged: the
+     * holder gets the conflict anyway.
+     */
+    private void undoEmailVerification(TenantId tenant, UUID journeyId, String requestId) {
+        try {
+            transactions.executeWithoutResult(status -> {
+                Journey journey = lock(tenant, journeyId);
+                if (!journey.isActive()) {
+                    return;
+                }
+                sessions.read(tenant, journeyId, Section.EMAIL_VERIFICATION).ifPresent(section -> {
+                    EmailVerification verification = EmailVerificationService.fromRecord(
+                            EmailVerificationRecord.fromJson(section));
+                    sessions.write(tenant, journeyId, Section.EMAIL_VERIFICATION, EmailVerificationService.toRecord(
+                            verification.withCodeSpent(clock.instant())).toJson());
+                });
+                sessions.clear(tenant, journeyId, Section.EMAIL);
+                readIssuance(tenant, journeyId).ifPresent(section -> sessions.write(tenant, journeyId,
+                        Section.ISSUANCE, section.without(requestId).toJson()));
+            });
+        } catch (RuntimeException e) {
+            log.error("Could not undo the email verification of journey {}", journeyId, e);
         }
     }
 
@@ -470,11 +516,14 @@ public class IssuanceService {
     private Offer renew(TenantId tenant, UUID journeyId, Renewal plan) {
         IssuanceResult renewed = askForNewOffer(tenant, journeyId, plan);
         boolean ticketNeeded = plan.onboarding().enabled();
+        AtomicBoolean emailOfAnotherPerson = new AtomicBoolean();
         OnboardingTicket ticket = ticketNeeded
-                ? requestTicket(tenant, journeyId, plan.onboarding(), plan.email(), renewed) : null;
+                ? requestTicket(tenant, journeyId, plan.onboarding(), plan.email(), plan.personRef(), renewed,
+                        emailOfAnotherPerson) : null;
         Optional<Offer> offer = Objects.requireNonNull(transactions.execute(status ->
                 finishRenewal(tenant, journeyId, plan, renewed, ticketNeeded, ticket)));
-        return offer.orElseThrow(() -> new ProblemException(ProblemCode.ONBOARDING_UNAVAILABLE));
+        return offer.orElseThrow(
+                () -> ticketFailure(tenant, journeyId, plan.requestId(), emailOfAnotherPerson.get()));
     }
 
     private IssuanceResult askForNewOffer(TenantId tenant, UUID journeyId, Renewal plan) {

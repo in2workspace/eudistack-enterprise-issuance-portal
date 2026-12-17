@@ -47,6 +47,13 @@ public record IssuanceRecord(Map<String, Entry> requests) {
         return new IssuanceRecord(changed);
     }
 
+    /** The same section without the entry of the request: its key and offer are dropped. */
+    public IssuanceRecord without(String requestId) {
+        Map<String, Entry> changed = new LinkedHashMap<>(requests);
+        changed.remove(requestId);
+        return new IssuanceRecord(changed);
+    }
+
     public String toJson() {
         Map<String, EntryDocument> documents = new LinkedHashMap<>();
         requests.forEach((id, entry) -> documents.put(id, entry.toDocument()));

@@ -126,9 +126,14 @@ class IssuanceServiceTest {
             new OnboardingTickets() {
                 @Override
                 public OnboardingTicket request(TenantId tenant, String url, String email, String offer,
-                                                Duration expiresIn) {
+                                                Duration expiresIn, String personRef) {
                     ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
-                    return tickets.request(tenant, url, email, offer, expiresIn);
+                    return tickets.request(tenant, url, email, offer, expiresIn, personRef);
+                }
+
+                @Override
+                public boolean emailAvailable(TenantId tenant, String url, String email, String personRef) {
+                    return tickets.emailAvailable(tenant, url, email, personRef);
                 }
 
                 @Override
@@ -692,7 +697,8 @@ class IssuanceServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(OnboardingTicketException.Reason.class)
+    @EnumSource(value = OnboardingTicketException.Reason.class, mode = EnumSource.Mode.EXCLUDE,
+            names = "EMAIL_OF_ANOTHER_PERSON")
     @DisplayName("EUD-277 AC-12 — confirm_ticketNotCreated_isOnboardingUnavailableWithoutOfferAndKeepsOnlyTheProcess")
     void confirm_ticketNotCreated_isOnboardingUnavailableWithoutOfferAndKeepsOnlyTheProcess(
             OnboardingTicketException.Reason reason) {
@@ -719,6 +725,80 @@ class IssuanceServiceTest {
         assertThat(trail.ticketRequests()).singleElement()
                 .satisfies(event -> assertThat(event.result()).isEqualTo(JourneyAuditTrail.TicketOutcome.FAILED));
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).isEmpty();
+    }
+
+    private void withPersonRef(HolderRef holder, String personRef) {
+        HolderIdentity identity = HolderIdentity.fromJson(
+                sessions.read(CGCOM, journeyOf(holder), Section.IDENTITY).orElseThrow());
+        sessions.write(CGCOM, journeyOf(holder), Section.IDENTITY, new HolderIdentity(identity.givenName(),
+                identity.familyName(), identity.personalIdentifier(), identity.email(), personRef).toJson());
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_holderWithPersonRef_sendsItInTheTicketRequest")
+    void confirm_holderWithPersonRef_sendsItInTheTicketRequest() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).singleElement()
+                .satisfies(call -> assertThat(call.personRef()).isEqualTo("0123456789abcdef0123456789abcdef"));
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_holderWithoutPersonRef_sendsNone")
+    void confirm_holderWithoutPersonRef_sendsNone() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).singleElement().satisfies(call -> assertThat(call.personRef()).isNull());
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_renewalAfterTheTicketFailed_sendsThePersonRefAgain")
+    void confirm_renewalAfterTheTicketFailed_sendsThePersonRefAgain() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+        tickets.failWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+        tickets.recover();
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).extracting(InMemoryOnboardingTickets.Call::personRef)
+                .containsOnly("0123456789abcdef0123456789abcdef").hasSize(2);
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_ticketEmailOfAnotherPerson_endsTheEmailVerificationAsNotVerifiedAndKeepsTheProcess")
+    void confirm_ticketEmailOfAnotherPerson_endsTheEmailVerificationAsNotVerifiedAndKeepsTheProcess() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+        tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
+
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.EMAIL_OF_ANOTHER_PERSON));
+
+        EmailVerificationRecord verification = EmailVerificationRecord.fromJson(
+                sessions.read(CGCOM, journeyOf(holder), Section.EMAIL_VERIFICATION).orElseThrow());
+        assertThat(EmailVerificationService.fromRecord(verification).isVerified()).isFalse();
+        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isEmpty();
+        // The key goes too: with one, no code can be sent to write another email (EC-12).
+        assertThat(IssuanceRecord.fromJson(sessions.read(CGCOM, journeyOf(holder), Section.ISSUANCE).orElseThrow())
+                .requests()).isEmpty();
+        assertThat(processOf(journeyOf(holder))).isPresent();
+        assertThat(stored(holder).state()).isEqualTo(JourneyState.IN_PROGRESS);
+        assertThat(trail.ticketRequests()).singleElement()
+                .satisfies(event -> assertThat(event.result()).isEqualTo(JourneyAuditTrail.TicketOutcome.FAILED));
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.STEP_NOT_ALLOWED));
     }
 
     @Test
@@ -848,6 +928,27 @@ class IssuanceServiceTest {
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).hasSize(1);
         assertThat(stored(holder).completedAt()).isPresent();
         assertThat(stored(holder).endedAt()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-05 — confirm_requestAlreadyIssued_isIssuedAgainWithItsOwnKey")
+    void confirm_requestAlreadyIssued_isIssuedAgainWithItsOwnKey() {
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        EntitlementRecord.Request notIssued = request("r1", EntitlementRecord.Status.AVAILABLE, "280000001");
+        EntitlementRecord.Request earlier = request("r2", EntitlementRecord.Status.AVAILABLE, "280000001");
+        EntitlementRecord.Request issued = new EntitlementRecord.Request(earlier.id(), earlier.sourceRef(),
+                earlier.status(), earlier.mismatchedFields(), earlier.renewal(), earlier.requestedBy(), null,
+                Instant.parse("2026-10-20T10:00:00Z"), earlier.displayIdentifier(), earlier.organization(),
+                earlier.claims(), earlier.preview());
+        HolderRef holder = journeyWithRequests(notIssued, issued);
+
+        service.confirm(CGCOM, holder, "r1");
+        service.confirm(CGCOM, holder, "r2");
+
+        assertThat(api.calls()).hasSize(2);
+        assertThat(api.calls().get(0).idempotencyKey()).isNotEqualTo(api.calls().get(1).idempotencyKey());
+        assertThat(issuances.findByJourney(CGCOM, stored(holder).id())).extracting(JourneyIssuance::requestId)
+                .containsExactly("r1", "r2");
     }
 
     @Test

@@ -21,8 +21,8 @@ class EntitlementResponseTest {
 
     private static EntitlementService.CheckedRequest available() {
         return new EntitlementService.CheckedRequest("r1", RequestStatus.AVAILABLE, List.of(), true, "Secretaría",
-                Instant.parse("2026-10-01T09:00:00Z"), "280000001", "Colegio de Prueba",
-                Optional.of(new AttestationPreview("DoctorID", List.of(
+                Instant.parse("2026-10-01T09:00:00Z"), Instant.parse("2026-10-20T10:00:00Z"), "280000001",
+                "Colegio de Prueba", Optional.of(new AttestationPreview("DoctorID", List.of(
                         new AttestationPreview.Field("Nombre y apellidos", "Lucía Prueba"),
                         new AttestationPreview.Field("Número de colegiado", "280000001")), "lucia@example.org",
                         false)));
@@ -30,7 +30,7 @@ class EntitlementResponseTest {
 
     private static EntitlementService.CheckedRequest mismatch() {
         return new EntitlementService.CheckedRequest("r2", RequestStatus.IDENTITY_MISMATCH,
-                List.of(MismatchedField.GIVEN_NAME, MismatchedField.FAMILY_NAMES), false, null, null, null, null,
+                List.of(MismatchedField.GIVEN_NAME, MismatchedField.FAMILY_NAMES), false, null, null, null, null, null,
                 Optional.empty());
     }
 
@@ -61,6 +61,7 @@ class EntitlementResponseTest {
         assertThat(first.path("renewal").asBoolean()).isTrue();
         assertThat(first.path("requested_by").asText()).isEqualTo("Secretaría");
         assertThat(first.path("requested_at").asText()).isEqualTo("2026-10-01T09:00:00Z");
+        assertThat(first.path("issued_at").asText()).isEqualTo("2026-10-20T10:00:00Z");
         assertThat(first.path("display_identifier").asText()).isEqualTo("280000001");
         assertThat(first.path("organization").asText()).isEqualTo("Colegio de Prueba");
         assertThat(first.has("mismatched_fields")).isFalse();
@@ -74,6 +75,7 @@ class EntitlementResponseTest {
                 .containsExactly("given_name", "family_names");
         assertThat(second.has("attestation")).isFalse();
         assertThat(second.has("requested_by")).isFalse();
+        assertThat(second.has("issued_at")).isFalse();
         assertThat(JSON.writeValueAsString(response)).doesNotContain("source_ref", "sourceRef");
     }
 

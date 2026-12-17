@@ -26,7 +26,11 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
 
     /** One call to {@link #request}. */
     public record Call(TenantId tenant, String walletUnitServiceUrl, String email, String credentialOffer,
-                       Duration expiresIn) {
+                       Duration expiresIn, String personRef) {
+    }
+
+    /** One call to {@link #emailAvailable}. */
+    public record EmailCheck(TenantId tenant, String walletUnitServiceUrl, String email, String personRef) {
     }
 
     /** One ticket the service created. */
@@ -49,6 +53,9 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     private OnboardingTicketException.Reason failure;
     private OnboardingTicketException.Reason statusFailure;
     private OnboardingTicketException.Reason withdrawFailure;
+    private OnboardingTicketException.Reason emailCheckFailure;
+    private boolean emailAvailable = true;
+    private final List<EmailCheck> emailChecks = new ArrayList<>();
     private boolean askedInTransaction;
 
     public InMemoryOnboardingTickets(Clock clock) {
@@ -69,6 +76,9 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
         failure = null;
         statusFailure = null;
         withdrawFailure = null;
+        emailCheckFailure = null;
+        emailAvailable = true;
+        emailChecks.clear();
         askedInTransaction = false;
     }
 
@@ -85,6 +95,16 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     /** From now on, {@link #withdraw} fails with this reason ({@code null}: answers again). */
     public synchronized void failWithdrawalWith(OnboardingTicketException.Reason reason) {
         this.withdrawFailure = reason;
+    }
+
+    /** From now on, {@link #emailAvailable} answers this. */
+    public synchronized void answerEmailAvailable(boolean available) {
+        this.emailAvailable = available;
+    }
+
+    /** From now on, {@link #emailAvailable} fails with this reason ({@code null}: answers again). */
+    public synchronized void failEmailCheckWith(OnboardingTicketException.Reason reason) {
+        this.emailCheckFailure = reason;
     }
 
     /** The holder opened the ticket and the wallet kept it: it answers {@code opened} until it expires. */
@@ -107,9 +127,9 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
 
     @Override
     public synchronized OnboardingTicket request(TenantId tenant, String walletUnitServiceUrl, String email,
-                                                 String credentialOffer, Duration expiresIn) {
+                                                 String credentialOffer, Duration expiresIn, String personRef) {
         askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
-        calls.add(new Call(tenant, walletUnitServiceUrl, email, credentialOffer, expiresIn));
+        calls.add(new Call(tenant, walletUnitServiceUrl, email, credentialOffer, expiresIn, personRef));
         if (failure != null) {
             throw new OnboardingTicketException(failure);
         }
@@ -118,6 +138,21 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
         held.put(id, new Held(expiresAt));
         return new OnboardingTicket("https://" + tenant.value() + ".wallet.test/t/ticket-" + calls.size(), expiresAt,
                 id);
+    }
+
+    @Override
+    public synchronized boolean emailAvailable(TenantId tenant, String walletUnitServiceUrl, String email,
+                                               String personRef) {
+        askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
+        emailChecks.add(new EmailCheck(tenant, walletUnitServiceUrl, email, personRef));
+        if (emailCheckFailure != null) {
+            throw new OnboardingTicketException(emailCheckFailure);
+        }
+        return emailAvailable;
+    }
+
+    public synchronized List<EmailCheck> emailChecks() {
+        return List.copyOf(emailChecks);
     }
 
     @Override

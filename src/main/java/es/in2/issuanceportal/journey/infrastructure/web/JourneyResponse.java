@@ -56,6 +56,7 @@ record JourneyResponse(
             @JsonProperty("not_available_reason") String notAvailableReason,
             @JsonProperty("requested_by") String requestedBy,
             @JsonProperty("requested_at") String requestedAt,
+            @JsonProperty("issued_at") String issuedAt,
             boolean renewal,
             @JsonProperty("display_identifier") String displayIdentifier,
             String organization,
@@ -65,7 +66,8 @@ record JourneyResponse(
         static RequestResponse of(JourneyViewService.RequestView request) {
             return new RequestResponse(request.id(), request.status().code(),
                     request.notAvailableReason().orElse(null), request.requestedBy().orElse(null),
-                    request.requestedAt().map(Object::toString).orElse(null), request.renewal(),
+                    request.requestedAt().map(Object::toString).orElse(null),
+                    request.issuedAt().map(Object::toString).orElse(null), request.renewal(),
                     request.displayIdentifier().orElse(null), request.organization().orElse(null),
                     request.attestation().map(AttestationPreviewResponse::of).orElse(null),
                     request.offer().map(OfferResponse::of).orElse(null));

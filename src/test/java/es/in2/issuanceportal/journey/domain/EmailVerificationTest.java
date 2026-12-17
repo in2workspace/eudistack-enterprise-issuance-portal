@@ -18,6 +18,33 @@ class EmailVerificationTest {
     private static final String EMAIL = "elena.ruiz@example.test";
 
     @Test
+    @DisplayName("C3 — withCodeSpent_pendingCode_isNotVerifiedAndNoCodeServesAnymore")
+    void withCodeSpent_pendingCode_isNotVerifiedAndNoCodeServesAnymore() {
+        EmailVerification pending = EmailVerification.sent(EMAIL, EmailVerification.hash(JOURNEY, "123456"), null, NOW);
+
+        EmailVerification spent = pending.withCodeSpent(NOW);
+
+        assertThat(spent.isVerified()).isFalse();
+        assertThat(spent.pendingEmail()).isEqualTo(EMAIL);
+        assertThat(spent.sends()).isEqualTo(1);
+        assertThat(spent.check(JOURNEY, "123456", NOW.plusSeconds(5)).outcome())
+                .isEqualTo(EmailVerification.Check.Outcome.TOO_MANY_ATTEMPTS);
+    }
+
+    @Test
+    @DisplayName("C3 — withCodeSpent_verifiedEmail_isNotVerifiedAnymoreAndNoCodeServes")
+    void withCodeSpent_verifiedEmail_isNotVerifiedAnymoreAndNoCodeServes() {
+        EmailVerification verified = new EmailVerification(EMAIL, null, null, 0, 2, NOW);
+
+        EmailVerification spent = verified.withCodeSpent(NOW);
+
+        assertThat(spent.isVerified()).isFalse();
+        assertThat(spent.sends()).isEqualTo(2);
+        assertThat(spent.check(JOURNEY, "123456", NOW).outcome())
+                .isEqualTo(EmailVerification.Check.Outcome.TOO_MANY_ATTEMPTS);
+    }
+
+    @Test
     @DisplayName("AC-01 — sent_firstCode_expiresInTenMinutesWithOneSend")
     void sent_firstCode_expiresInTenMinutesWithOneSend() {
         EmailVerification first = EmailVerification.sent(EMAIL, "hash-1", null, NOW);

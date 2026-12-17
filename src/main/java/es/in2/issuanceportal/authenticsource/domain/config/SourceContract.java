@@ -22,7 +22,7 @@ import java.util.Set;
  * @param disputeRequest names in the notice: the same as {@code request} plus {@code reference}
  * @param response       names in the answer: {@code requests}, {@code reference} and {@code status} (required),
  *                       {@code reason}, {@code mismatched_fields}, {@code renewal}, {@code requested_by},
- *                       {@code requested_at}, {@code display_identifier}, {@code organization} and {@code data}
+ *                       {@code requested_at}, {@code issued_at}, {@code display_identifier}, {@code organization} and {@code data}
  * @param values         the source's values for {@code reason}, {@code status} and {@code mismatched_fields},
  *                       each to the port's. A group left out means the source already uses the port's values
  */
@@ -41,8 +41,8 @@ public record SourceContract(String lookupPath, String disputePath, Map<String, 
     private static final Set<String> DISPUTE_NAMES = Set.of("given_name", "family_names", IDENTIFIER,
             "identifier_type", REFERENCE);
     private static final Set<String> RESPONSE_NAMES = Set.of("requests", REFERENCE, STATUS, REASON,
-            "mismatched_fields", "renewal", "requested_by", "requested_at", "display_identifier", "organization",
-            "data");
+            "mismatched_fields", "renewal", "requested_by", "requested_at", "issued_at", "display_identifier",
+            "organization", "data");
     private static final Set<String> VALUE_GROUPS = Set.of(REASON, STATUS, "mismatched_fields");
 
     public SourceContract {

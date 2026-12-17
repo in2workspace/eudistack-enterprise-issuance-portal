@@ -170,10 +170,12 @@ class HttpAuthenticSourceAdapterTest {
                         "identifier", "administrative_number"),
                 Map.of("given_name", "holder.given_name", "family_names", "holder.family_names",
                         "identifier", "holder.administrative_number", "reference", "collegiate_number"),
-                Map.of("requests", "requests", "reason", "reason", "reference", "collegiate_number",
-                        "status", "status", "mismatched_fields", "mismatched_fields", "renewal", "renewal",
-                        "requested_by", "requested_by", "requested_at", "requested_at",
-                        "display_identifier", "collegiate_number", "data", "data"),
+                Map.ofEntries(Map.entry("requests", "requests"), Map.entry("reason", "reason"),
+                        Map.entry("reference", "collegiate_number"), Map.entry("status", "status"),
+                        Map.entry("mismatched_fields", "mismatched_fields"), Map.entry("renewal", "renewal"),
+                        Map.entry("requested_by", "requested_by"), Map.entry("requested_at", "requested_at"),
+                        Map.entry("issued_at", "issued_at"), Map.entry("display_identifier", "collegiate_number"),
+                        Map.entry("data", "data")),
                 Map.of("reason", Map.of("not_found", "not_found", "no_active_enrollment", "no_requests"),
                         "status", Map.of("eligible", "available", "identity_mismatch", "identity_mismatch",
                                 "identifier_mismatch", "identifier_mismatch"),
@@ -226,6 +228,39 @@ class HttpAuthenticSourceAdapterTest {
         assertThat(second.status()).isEqualTo(RequestStatus.IDENTITY_MISMATCH);
         assertThat(second.mismatchedFields()).containsExactly(MismatchedField.GIVEN_NAME);
         assertThat(second.attributes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-19 — lookup_requestWithIssuedAt_carriesItAndStaysAvailable")
+    void lookup_requestWithIssuedAt_carriesItAndStaysAvailable() {
+        answerLookup(200, """
+                {"result": "eligible", "requests": [
+                  {"collegiate_number": "282812345", "status": "eligible", "issued_at": "2026-11-10T09:30:00Z",
+                   "data": {"givenName": "JOSE ANTONIO"}},
+                  {"collegiate_number": "461234567", "status": "eligible", "data": {"givenName": "JOSE"}}]}""");
+
+        List<SourceRequest> requests = ((SourceRequests.Requests) lookup(cgcom())).requests();
+
+        assertThat(requests.getFirst().status()).isEqualTo(RequestStatus.AVAILABLE);
+        assertThat(requests.getFirst().issuedAt()).isEqualTo(Instant.parse("2026-11-10T09:30:00Z"));
+        assertThat(requests.getFirst().attributes()).containsEntry("givenName", "JOSE ANTONIO");
+        assertThat(requests.get(1).issuedAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("AC-19 — lookup_contractWithoutIssuedAtName_ignoresTheValue")
+    void lookup_contractWithoutIssuedAtName_ignoresTheValue() {
+        answerLookup(200, """
+                {"requests": [{"collegiate_number": "1", "status": "eligible", "issued_at": "2026-11-10T09:30:00Z"}]}""");
+        Map<String, String> response = new java.util.LinkedHashMap<>(cgcomContract().response());
+        response.remove("issued_at");
+        SourceContract contract = new SourceContract(LOOKUP, DISPUTE, cgcomContract().request(),
+                cgcomContract().disputeRequest(), response, cgcomContract().values());
+
+        List<SourceRequest> requests = ((SourceRequests.Requests) lookup(
+                settings("https://localhost:" + server.httpsPort(), SourceAuth.SYSTEM_TOKEN, contract))).requests();
+
+        assertThat(requests.getFirst().issuedAt()).isNull();
     }
 
     @Test
@@ -302,6 +337,7 @@ class HttpAuthenticSourceAdapterTest {
                         + "\"mismatched_fields\": [\"shoe_size\"]}]}",
                 "{\"requests\": [{\"collegiate_number\": \"1\", \"status\": \"eligible\", \"renewal\": \"yes\"}]}",
                 "{\"requests\": [{\"collegiate_number\": \"1\", \"status\": \"eligible\", \"requested_at\": \"ayer\"}]}",
+                "{\"requests\": [{\"collegiate_number\": \"1\", \"status\": \"eligible\", \"issued_at\": \"ayer\"}]}",
                 "{\"requests\": [{\"collegiate_number\": \"1\", \"status\": \"eligible\", \"data\": [1]}]}");
         SourceSettings settings = cgcom();
         for (String body : bodies) {

@@ -17,6 +17,7 @@ import es.in2.issuanceportal.session.api.JourneySessions;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.AccessTokens;
+import es.in2.issuanceportal.shared.security.PersonRefs;
 import es.in2.issuanceportal.shared.security.HolderRefs;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import es.in2.issuanceportal.shared.tenant.TenantId;
@@ -133,6 +134,8 @@ class JourneyApiIT {
         assertThat(identity.familyName()).isEqualTo(AccessTokens.FAMILY_NAME);
         assertThat(identity.personalIdentifier()).isEqualTo(
                 new PersonalIdentifier(IdentifierType.PERSONAL_ID, AccessTokens.PERSONAL_NUMBER));
+        assertThat(identity.personRefIfKnown())
+                .contains(PersonRefs.of(AccessTokens.issuerOf(SANDBOX), holder.subject()));
     }
 
     @Test
@@ -146,8 +149,9 @@ class JourneyApiIT {
 
         UUID journeyId = journeyOf(holder);
         assertThat(journeyRow(journeyId)).containsEntry("identification_method", "attestation");
-        assertThat(HolderIdentity.fromJson(sessions.read(SANDBOX, journeyId, Section.IDENTITY).orElseThrow())
-                .personalIdentifier().type()).isEqualTo(IdentifierType.COLEGIADO);
+        HolderIdentity identity = HolderIdentity.fromJson(sessions.read(SANDBOX, journeyId, Section.IDENTITY).orElseThrow());
+        assertThat(identity.personalIdentifier().type()).isEqualTo(IdentifierType.COLEGIADO);
+        assertThat(identity.personRefIfKnown()).isEmpty();
     }
 
     @Test
@@ -582,6 +586,8 @@ class JourneyApiIT {
                 .andExpect(jsonPath("$.requests[0].renewal").value(true))
                 .andExpect(jsonPath("$.requests[0].requested_by").value("Hospital Ejemplo"))
                 .andExpect(jsonPath("$.requests[0].requested_at").value("2026-11-03T08:00:00Z"))
+                .andExpect(jsonPath("$.requests[0].issued_at").value("2026-11-10T09:30:00Z"))
+                .andExpect(jsonPath("$.requests[1].issued_at").doesNotExist())
                 .andExpect(jsonPath("$.requests[0].display_identifier").value("280000001"))
                 .andExpect(jsonPath("$.requests[0].organization").value("Colegio de Prueba"))
                 .andExpect(jsonPath("$.requests[1].display_identifier").value("280000002"))
@@ -665,8 +671,8 @@ class JourneyApiIT {
     private static String entitlement() {
         return new EntitlementRecord(IdentifierType.COLEGIADO, "lucia.prueba@example.org", List.of(
                 new EntitlementRecord.Request("r1", "SIM-1", EntitlementRecord.Status.AVAILABLE, List.of(), true,
-                        "Hospital Ejemplo", Instant.parse("2026-11-03T08:00:00Z"), "280000001", "Colegio de Prueba",
-                        Map.of("license_number", "280000001"),
+                        "Hospital Ejemplo", Instant.parse("2026-11-03T08:00:00Z"), Instant.parse("2026-11-10T09:30:00Z"),
+                        "280000001", "Colegio de Prueba", Map.of("license_number", "280000001"),
                         new EntitlementRecord.Preview("DoctorID", List.of(
                                 new EntitlementRecord.Field("Nombre y apellidos", "Lucía Prueba Sintética"),
                                 new EntitlementRecord.Field("Número de colegiado", "280000001")))),
