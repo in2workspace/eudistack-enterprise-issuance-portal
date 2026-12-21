@@ -1350,7 +1350,6 @@ class IssuanceServiceTest {
         assertThat(entryOf(holder).ticketId()).isNotEqualTo(first).isEqualTo(tickets.lastTicketId());
         assertThat(entryOf(holder).ticketOpened()).isFalse();
         assertThat(ticketAskedInsideTransaction).isFalse();
-        assertThat(ticketAskedInsideTransaction).isFalse();
     }
 
     @Test

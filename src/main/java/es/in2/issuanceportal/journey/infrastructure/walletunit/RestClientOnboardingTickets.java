@@ -38,6 +38,7 @@ import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 final class RestClientOnboardingTickets implements OnboardingTickets {
 
     private static final String PATH = "/onboarding-tickets";
+    private static final String BEARER = "Bearer ";
 
     private final RestClient http;
     private final SystemTokenProvider systemTokens;
@@ -67,7 +68,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
                     .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH)
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(MediaType.APPLICATION_JSON)
-                    .header(AUTHORIZATION, "Bearer " + token.value())
+                    .header(AUTHORIZATION, BEARER + token.value())
                     .body(new RequestBody(email, credentialOffer, expiresIn.toSeconds()))
                     .exchange((req, res) -> new Answer(res.getStatusCode(),
                             res.getStatusCode().is2xxSuccessful() ? res.bodyTo(ResponseBody.class) : null, null));
@@ -111,7 +112,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         Answer answer = send(tenant, () -> http.get()
                 .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
                 .accept(MediaType.APPLICATION_JSON)
-                .header(AUTHORIZATION, "Bearer " + token.value())
+                .header(AUTHORIZATION, BEARER + token.value())
                 .exchange((req, res) -> new Answer(res.getStatusCode(), null,
                         res.getStatusCode().is2xxSuccessful() ? res.bodyTo(StatusBody.class) : null)));
         int code = answer.status.value();
@@ -136,7 +137,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         Answer answer = send(tenant, () -> http.delete()
                 .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
                 .accept(MediaType.APPLICATION_JSON)
-                .header(AUTHORIZATION, "Bearer " + token.value())
+                .header(AUTHORIZATION, BEARER + token.value())
                 .exchange((req, res) -> new Answer(res.getStatusCode(), null, null)));
         int code = answer.status.value();
         if (code == 204) {

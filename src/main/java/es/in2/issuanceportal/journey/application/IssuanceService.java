@@ -678,8 +678,12 @@ public class IssuanceService {
         }
         SavedCheck check = new SavedCheck(tenant, journeyId, requestId, ticketOf(tenant, journeyId, requestId));
         // Claimed before asking, so checks that arrive at the same time do not all reach the other services.
-        SavedState recent = recentChecks.asMap().putIfAbsent(check, new SavedState(false, false));
-        if (recent != null) {
+        AtomicBoolean claimed = new AtomicBoolean();
+        SavedState recent = recentChecks.get(check, key -> {
+            claimed.set(true);
+            return new SavedState(false, false);
+        });
+        if (!claimed.get()) {
             return recent;
         }
         SavedState state = askWhetherSaved(tenant, journeyId, process);
