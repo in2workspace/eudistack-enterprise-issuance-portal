@@ -12,10 +12,12 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -46,8 +48,10 @@ class SavedApiIT extends JourneyRequestsIT {
         mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(false));
         tickets.open(entryOf(holder, "r1").ticketId());
-        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
-                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(true));
+        // The answer above is reused for a few seconds; the next one asks the Wallet Unit Service again.
+        await().atMost(Duration.ofSeconds(8)).pollInterval(Duration.ofSeconds(1)).untilAsserted(() ->
+                mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(true)));
         tickets.failStatusWith(es.in2.issuanceportal.journey.application.port.OnboardingTicketException.Reason.UNAVAILABLE);
         mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.opened").value(true));

@@ -111,6 +111,12 @@ public record IssuanceRecord(Map<String, Entry> requests) {
                     onboardingExpiresAt, ticketId, true);
         }
 
+        /** The same entry, without the id of its ticket: nothing is asked about it any more. */
+        public Entry withoutTicket() {
+            return new Entry(idempotencyKey, email, credentialOfferUri, offerExpiresAt, onboardingUrl,
+                    onboardingExpiresAt, null, ticketOpened);
+        }
+
         /** An entry with the key and its email only, before the issuance service has answered. */
         public static Entry withKey(UUID idempotencyKey, String email) {
             return new Entry(idempotencyKey, email, null, null, null, null);

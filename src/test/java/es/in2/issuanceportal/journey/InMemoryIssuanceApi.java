@@ -35,6 +35,7 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
     private int renewed;
     private boolean notRenewable;
     private RuntimeException renewalFailure;
+    private Runnable beforeRenewal = () -> { };
     private boolean askedInTransaction;
     private final Map<UUID, String> statuses = new HashMap<>();
 
@@ -74,10 +75,16 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
         this.renewalFailure = exception;
     }
 
+    /** Runs when {@link #renewOffer} is called, before it answers: what happens meanwhile. */
+    public synchronized void beforeRenewal(Runnable action) {
+        this.beforeRenewal = action;
+    }
+
     @Override
     public synchronized IssuanceResult renewOffer(TenantId tenant, UUID processId) {
         askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         renewals.add(processId);
+        beforeRenewal.run();
         if (renewalFailure != null) {
             throw renewalFailure;
         }

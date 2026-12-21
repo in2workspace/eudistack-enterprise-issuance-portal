@@ -997,6 +997,7 @@ class IssuanceServiceTest {
         assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isFalse();
 
         api.statusOf(processOf(journeyOf(holder)).orElseThrow(), "VALID");
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
 
         assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isTrue();
         assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isTrue();
@@ -1450,16 +1451,86 @@ class IssuanceServiceTest {
     }
 
     @Test
-    @DisplayName("QR opened — newOffer_ordinary_neverTouchesTheTicketAtTheService")
-    void newOffer_ordinary_neverTouchesTheTicketAtTheService() {
+    @DisplayName("QR opened — newOffer_ordinary_withdrawsThePreviousTicketSoOnlyOneCanBeRedeemed")
+    void newOffer_ordinary_withdrawsThePreviousTicketSoOnlyOneCanBeRedeemed() {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID first = entryOf(holder).ticketId();
+        clock.advance(Duration.ofSeconds(10));
+
+        service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(tickets.withdrawCalls()).containsExactly(first);
+        assertThat(api.renewals()).hasSize(1);
+        assertThat(entryOf(holder).ticketId()).isNotEqualTo(first).isEqualTo(tickets.lastTicketId());
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_ordinary_openedTicket_isRenewedAnyway")
+    void newOffer_ordinary_openedTicket_isRenewedAnyway() {
         HolderRef holder = confirmedWithOnboarding();
         tickets.open(entryOf(holder).ticketId());
 
         service.newOffer(CGCOM, holder, "r1");
 
-        assertThat(tickets.withdrawCalls()).isEmpty();
         assertThat(api.renewals()).hasSize(1);
         assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OnboardingTicketException.Reason.class)
+    @DisplayName("QR opened — newOffer_ordinary_withdrawalFails_isRenewedAnyway")
+    void newOffer_ordinary_withdrawalFails_isRenewedAnyway(OnboardingTicketException.Reason reason) {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.failWithdrawalWith(reason);
+
+        IssuanceService.Offer offer = service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(offer.onboardingUrl()).isNotNull();
+        assertThat(api.renewals()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_ordinary_issuerFailsAndNothingWithdrawn_keepsTheOfferAndItsTicket")
+    void newOffer_ordinary_issuerFailsAndNothingWithdrawn_keepsTheOfferAndItsTicket() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        tickets.failWithdrawalWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        api.failRenewalWith(new IssuanceUnavailableException(IssuanceUnavailableException.Reason.NETWORK));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ISSUANCE_UNAVAILABLE));
+
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_whileThePortalWithdrawsTheTicket_isNotReadAsOpened")
+    void checkSaved_whileThePortalWithdrawsTheTicket_isNotReadAsOpened() {
+        HolderRef holder = confirmedWithOnboarding();
+        AtomicReference<IssuanceService.SavedState> meanwhile = new AtomicReference<>();
+        // Right after the Wallet Unit Service deletes the ticket, and before the Issuer answers.
+        api.beforeRenewal(() -> meanwhile.set(service.checkSaved(CGCOM, holder, "r1")));
+
+        service.newOffer(CGCOM, holder, "r1", true);
+
+        assertThat(meanwhile.get()).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @Test
+    @DisplayName("UX CGCOM punto 7 — checkSaved_askedInALoop_reachesTheOtherServicesOnce")
+    void checkSaved_askedInALoop_reachesTheOtherServicesOnce() {
+        HolderRef holder = confirmedWithOnboarding();
+
+        service.checkSaved(CGCOM, holder, "r1");
+        service.checkSaved(CGCOM, holder, "r1");
+        service.checkSaved(CGCOM, holder, "r1");
+        assertThat(tickets.statusCalls()).hasSize(1);
+
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
+        service.checkSaved(CGCOM, holder, "r1");
+        assertThat(tickets.statusCalls()).hasSize(2);
     }
 
     @Test
@@ -1481,6 +1552,7 @@ class IssuanceServiceTest {
         tickets.open(entryOf(holder).ticketId());
 
         assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, true));
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
         assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, true));
 
         assertThat(tickets.statusCalls()).hasSize(1);
