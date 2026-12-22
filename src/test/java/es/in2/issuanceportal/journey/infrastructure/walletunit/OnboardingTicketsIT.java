@@ -61,6 +61,8 @@ class OnboardingTicketsIT {
     private static final Duration EXPIRES_IN = Duration.ofSeconds(540);
     private static final Instant NOW = Instant.parse("2026-11-05T10:00:00Z");
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String PERSON_REF = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    private static final String EMAIL_CHECK_PATH = PATH + "/email-check";
 
     private WireMockServer walletUnitService;
     private MutableClock clock;
@@ -100,7 +102,7 @@ class OnboardingTicketsIT {
     }
 
     private OnboardingTicket request(OnboardingTickets client) {
-        return client.request(SANDBOX, url(), EMAIL, OFFER, EXPIRES_IN);
+        return client.request(SANDBOX, url(), EMAIL, OFFER, EXPIRES_IN, null);
     }
 
     private void answers(ResponseDefinitionBuilder response) {
@@ -150,6 +152,116 @@ class OnboardingTicketsIT {
     }
 
     @Test
+    @DisplayName("C3 — the request carries the person reference when the holder has one, and no field when not")
+    void request_personRef_isSentOnlyWhenThereIsOne() throws Exception {
+        answers(created());
+
+        client().request(SANDBOX, url(), EMAIL, OFFER, EXPIRES_IN, PERSON_REF);
+        client().request(SANDBOX, url(), EMAIL, OFFER, EXPIRES_IN, null);
+
+        assertThat(requests()).hasSize(2);
+        JsonNode with = JSON.readTree(requests().get(0).getBodyAsString());
+        JsonNode without = JSON.readTree(requests().get(1).getBodyAsString());
+        assertThat(with.get("personRef").asText()).isEqualTo(PERSON_REF);
+        assertThat(with.size()).isEqualTo(4);
+        assertThat(without.has("personRef")).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"type\":\"email_of_another_person\"}",
+            "{\"type\":\"about:blank\",\"code\":\"email_of_another_person\"}"})
+    @DisplayName("C3 — a 409 email_of_another_person is its own reason, not a plain rejection")
+    void request_409EmailOfAnotherPerson_isItsOwnReason(String body) {
+        answers(aResponse().withStatus(409).withHeader("Content-Type", "application/problem+json").withBody(body));
+
+        OnboardingTicketException failure = failureOf(() -> request(client()));
+
+        assertThat(failure.reason()).isEqualTo(Reason.EMAIL_OF_ANOTHER_PERSON);
+        assertThat(requests()).hasSize(1);
+        assertThat(tokens.invalidations()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("C3 — a 409 with another code is a rejection")
+    void request_409OfAnotherKind_isRejected() {
+        answers(aResponse().withStatus(409).withHeader("Content-Type", "application/problem+json")
+                .withBody("{\"type\":\"ticket_opened\"}"));
+
+        assertThat(failureOf(() -> request(client())).reason()).isEqualTo(Reason.REJECTED);
+    }
+
+    private void emailCheckAnswers(ResponseDefinitionBuilder response) {
+        walletUnitService.stubFor(post(urlEqualTo(EMAIL_CHECK_PATH)).willReturn(response));
+    }
+
+    private static ResponseDefinitionBuilder ok(String body) {
+        return aResponse().withStatus(200).withHeader("Content-Type", "application/json").withBody(body);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("C3 — email-check posts the email and the person reference as system and reads available")
+    void emailAvailable_answer_isRead(boolean available) throws Exception {
+        emailCheckAnswers(ok("{\"available\":" + available + "}"));
+
+        boolean answer = client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF);
+
+        assertThat(answer).isEqualTo(available);
+        List<LoggedRequest> sent = walletUnitService.findAll(postRequestedFor(urlEqualTo(EMAIL_CHECK_PATH)));
+        assertThat(sent).hasSize(1);
+        assertThat(sent.get(0).getHeader("Authorization")).isEqualTo("Bearer token-1");
+        JsonNode body = JSON.readTree(sent.get(0).getBodyAsString());
+        assertThat(body.get("email").asText()).isEqualTo(EMAIL);
+        assertThat(body.get("personRef").asText()).isEqualTo(PERSON_REF);
+        assertThat(body.size()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("C3 — email-check: a 404 (older wallet) is not supported, a 5xx or a timeout is unavailable")
+    void emailAvailable_failures_becomeReasons() {
+        emailCheckAnswers(aResponse().withStatus(404));
+        assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                .isEqualTo(Reason.NOT_SUPPORTED);
+
+        emailCheckAnswers(aResponse().withStatus(503));
+        assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                .isEqualTo(Reason.UNAVAILABLE);
+
+        emailCheckAnswers(ok("{\"available\":true}").withFixedDelay(2_000));
+        assertThat(failureOf(() -> client(Duration.ofMillis(300)).emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF))
+                .reason()).isEqualTo(Reason.UNAVAILABLE);
+
+        emailCheckAnswers(aResponse().withStatus(401));
+        assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                .isEqualTo(Reason.NOT_AUTHORIZED);
+        assertThat(tokens.invalidations()).containsExactly(SANDBOX);
+        assertThat(logs.list).isNotEmpty();
+        assertThat(logs.list.stream().map(OnboardingTicketsIT::describe).collect(Collectors.joining("\n")))
+                .doesNotContain(EMAIL, PERSON_REF, "token-", "Bearer");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"available\":\"yes\"}", "not json", "{\"available\":null}"})
+    @DisplayName("C3 — email-check: an answer without a boolean is an unexpected response, never a yes")
+    void emailAvailable_answerWithoutABoolean_isUnexpectedResponse(String body) {
+        emailCheckAnswers(ok(body));
+
+        assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                .isEqualTo(Reason.UNEXPECTED_RESPONSE);
+    }
+
+    @Test
+    @DisplayName("C3 — email-check: no system token means no call")
+    void emailAvailable_noSystemToken_isNotAskedAndFails() {
+        tokens.failWith(SystemTokenUnavailableException.Reason.NO_MACHINE_CREDENTIAL);
+
+        assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                .isEqualTo(Reason.SYSTEM_TOKEN_UNAVAILABLE);
+        assertThat(walletUnitService.findAll(postRequestedFor(anyUrl()))).isEmpty();
+    }
+
+    @Test
     @DisplayName("AC-11 — the ticket expires the seconds the service said after the request was sent")
     void request_ticket_expiresWhenTheServiceSaid() {
         answers(created());
@@ -161,7 +273,7 @@ class OnboardingTicketsIT {
     void request_addressWithTrailingSlash_postsToTheSamePath() {
         answers(created());
 
-        client().request(SANDBOX, url() + "/", EMAIL, OFFER, EXPIRES_IN);
+        client().request(SANDBOX, url() + "/", EMAIL, OFFER, EXPIRES_IN, null);
 
         assertThat(requests()).hasSize(1);
     }

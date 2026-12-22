@@ -125,8 +125,9 @@ public class EntitlementService implements AutoCloseable {
      * carries no personal data.
      */
     public record CheckedRequest(String id, RequestStatus status, List<MismatchedField> mismatchedFields,
-                                 boolean renewal, String requestedBy, Instant requestedAt, String displayIdentifier,
-                                 String organization, Optional<AttestationPreview> preview) {
+                                 boolean renewal, String requestedBy, Instant requestedAt, Instant issuedAt,
+                                 String displayIdentifier, String organization,
+                                 Optional<AttestationPreview> preview) {
 
         public CheckedRequest {
             mismatchedFields = List.copyOf(mismatchedFields);
@@ -528,8 +529,8 @@ public class EntitlementService implements AutoCloseable {
     private static List<CheckedRequest> checked(List<Entry> entries) {
         return entries.stream().map(entry -> new CheckedRequest(entry.id(), entry.request().status(),
                 entry.request().mismatchedFields(), entry.request().renewal(), entry.request().requestedBy(),
-                entry.request().requestedAt(), entry.request().displayIdentifier(), entry.request().organization(),
-                Optional.ofNullable(entry.preview()))).toList();
+                entry.request().requestedAt(), entry.request().issuedAt(), entry.request().displayIdentifier(),
+                entry.request().organization(), Optional.ofNullable(entry.preview()))).toList();
     }
 
     /**
@@ -570,8 +571,8 @@ public class EntitlementService implements AutoCloseable {
         return new EntitlementRecord.Request(entry.id(), request.sourceRef(),
                 EntitlementRecord.Status.fromCode(request.status().code()).orElseThrow(),
                 request.mismatchedFields().stream().map(MismatchedField::code).toList(), request.renewal(),
-                request.requestedBy(), request.requestedAt(), request.displayIdentifier(), request.organization(),
-                entry.claims(), preview);
+                request.requestedBy(), request.requestedAt(), request.issuedAt(), request.displayIdentifier(),
+                request.organization(), entry.claims(), preview);
     }
 
     private static PersonalIdentifier toDomain(HolderIdentity identity) {

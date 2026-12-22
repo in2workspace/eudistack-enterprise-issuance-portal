@@ -693,6 +693,48 @@ class EntitlementServiceTest {
     }
 
     @Test
+    @DisplayName("AC-01 — check_requestAlreadyIssued_isAvailableAndKeepsWhenItWasIssued")
+    void check_requestAlreadyIssued_isAvailableAndKeepsWhenItWasIssued() {
+        Instant issuedAt = Instant.parse("2026-10-20T10:00:00Z");
+        SourceRequest issued = new SourceRequest("SIM-I", RequestStatus.AVAILABLE, List.of(), false, null, null,
+                issuedAt, null, null, Map.of("registration_number", "280000001"));
+        adapter.answering(searched -> SourceRequests.of(issued,
+                request("SIM-N", RequestStatus.AVAILABLE, Map.of("registration_number", "280000001"))));
+        HolderRef holder = journeyWithDni("00000001R");
+
+        EntitlementService.Outcome outcome = service.check(CGCOM, holder);
+
+        assertThat(outcome).isInstanceOf(EntitlementService.Outcome.Confirmed.class);
+        assertThat(outcome.requests()).extracting(EntitlementService.CheckedRequest::status)
+                .containsExactly(RequestStatus.AVAILABLE, RequestStatus.AVAILABLE);
+        assertThat(outcome.requests()).extracting(EntitlementService.CheckedRequest::issuedAt)
+                .containsExactly(issuedAt, null);
+        assertThat(outcome.requests()).allSatisfy(request -> assertThat(request.preview()).isPresent());
+        EntitlementRecord written = EntitlementRecord.fromJson(
+                sessions.read(CGCOM, journeyId(holder), Section.ENTITLEMENT).orElseThrow());
+        assertThat(written.requests()).extracting(EntitlementRecord.Request::id, EntitlementRecord.Request::issuedAt)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("r1", issuedAt),
+                        org.assertj.core.groups.Tuple.tuple("r2", null));
+    }
+
+    @Test
+    @DisplayName("EC-02 — check_again_aRequestThatWasNotIssuedAndNowIs_keepsItsIdAndGetsTheDate")
+    void check_again_aRequestThatWasNotIssuedAndNowIs_keepsItsIdAndGetsTheDate() {
+        HolderRef holder = journeyWithDni("00000001R");
+        service.check(CGCOM, holder);
+        Instant issuedAt = Instant.parse("2026-10-27T10:00:00Z");
+        adapter.answering(searched -> SourceRequests.of(new SourceRequest("SIM-1", RequestStatus.AVAILABLE,
+                List.of(), false, null, null, issuedAt, null, null, Map.of("registration_number", "280000001"))));
+
+        service.check(CGCOM, holder);
+
+        EntitlementRecord written = EntitlementRecord.fromJson(
+                sessions.read(CGCOM, journeyId(holder), Section.ENTITLEMENT).orElseThrow());
+        assertThat(written.requests()).extracting(EntitlementRecord.Request::id, EntitlementRecord.Request::issuedAt)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("r1", issuedAt));
+    }
+
+    @Test
     @DisplayName("ES-04 — check_twoRequestsWithTheSameReference_isUnavailable")
     void check_twoRequestsWithTheSameReference_isUnavailable() {
         adapter.answering(searched -> SourceRequests.of(request("SIM-A", RequestStatus.AVAILABLE, Map.of()),

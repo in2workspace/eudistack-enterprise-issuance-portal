@@ -21,7 +21,8 @@ class EntitlementRecordTest {
         claims.put("medical_speciality", List.of("Pediatría", "Cardiología"));
         claims.put("legally_entitled", true);
         return new EntitlementRecord.Request(id, sourceRef, EntitlementRecord.Status.AVAILABLE, List.of(), true,
-                "Secretaría", Instant.parse("2026-10-01T09:00:00Z"), "280000001", "Colegio de Prueba", claims,
+                "Secretaría", Instant.parse("2026-10-01T09:00:00Z"), Instant.parse("2026-10-20T10:00:00Z"), "280000001",
+                "Colegio de Prueba", claims,
                 new EntitlementRecord.Preview("Atestación DoctorID",
                         List.of(new EntitlementRecord.Field("Nombre", "Lucía Prueba"))));
     }
@@ -51,7 +52,20 @@ class EntitlementRecordTest {
                         + "\"status\":\"identity_mismatch\",\"mismatched_fields\":[\"given_name\"]")
                 .contains("\"legally_entitled\":true", "\"medical_speciality\":[\"Pediatría\",\"Cardiología\"]",
                         "\"preview\":{\"type_name\":\"Atestación DoctorID\"", "\"renewal\":true",
-                        "\"requested_at\":\"2026-10-01T09:00:00Z\"", "\"checked_at\":\"2026-10-28T10:00:00Z\"");
+                        "\"requested_at\":\"2026-10-01T09:00:00Z\"", "\"issued_at\":\"2026-10-20T10:00:00Z\"",
+                        "\"checked_at\":\"2026-10-28T10:00:00Z\"");
+    }
+
+    @Test
+    void fromJson_sectionWrittenBeforeIssuedAt_readsWithoutIt() {
+        String json = confirmed().toJson().replace(",\"issued_at\":\"2026-10-20T10:00:00Z\"", "");
+
+        EntitlementRecord read = EntitlementRecord.fromJson(json);
+
+        assertThat(json).doesNotContain("issued_at");
+        assertThat(read.request("r2")).get().extracting(EntitlementRecord.Request::issuedAt).isNull();
+        assertThat(read.request("r2")).get().extracting(EntitlementRecord.Request::requestedAt)
+                .isEqualTo(Instant.parse("2026-10-01T09:00:00Z"));
     }
 
     @Test
@@ -160,7 +174,7 @@ class EntitlementRecordTest {
         EntitlementRecord.Document document = new EntitlementRecord.Document("confirmed", "colegiado",
                 "lucia@example.org", null, entitlement.checkedAt());
         EntitlementRecord.RequestDocument request = new EntitlementRecord.RequestDocument("r1", "SIM-A", "available",
-                null, false, "Secretaría", null, "280000001", null, Map.of("a", "Madrid"), null);
+                null, false, "Secretaría", null, null, "280000001", null, Map.of("a", "Madrid"), null);
 
         assertThat(document.toString()).contains("confirmed").doesNotContain("lucia@example.org");
         assertThat(request.toString()).contains("r1").doesNotContain("SIM-A", "280000001", "Madrid", "Secretaría");

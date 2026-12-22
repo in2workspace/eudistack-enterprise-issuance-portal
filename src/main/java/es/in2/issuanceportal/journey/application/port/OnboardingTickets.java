@@ -16,10 +16,22 @@ public interface OnboardingTickets {
      * @param walletUnitServiceUrl the tenant's Wallet Unit Service, as configured in {@code onboarding}
      * @param credentialOffer      the offer exactly as the Issuer returned it
      * @param expiresIn            how long the ticket may last; the service may give a shorter one
-     * @throws OnboardingTicketException when the ticket was not created, whatever the reason
+     * @param personRef            the opaque reference of the person, {@code null} when the holder did not identify
+     *                             with a personal identifier
+     * @throws OnboardingTicketException when the ticket was not created, whatever the reason; with
+     *                                   {@code EMAIL_OF_ANOTHER_PERSON} when the email is in the account of another person
      */
     OnboardingTicket request(TenantId tenant, String walletUnitServiceUrl, String email, String credentialOffer,
-                             Duration expiresIn);
+                             Duration expiresIn, String personRef);
+
+    /**
+     * {@code POST /onboarding-tickets/email-check}: whether the email is free for this person. False only when it is
+     * in an account with another person reference. Called as a system, one attempt.
+     *
+     * @throws OnboardingTicketException when the service could not answer, whatever the reason; {@code NOT_SUPPORTED}
+     *                                   for a service that does not have the call
+     */
+    boolean emailAvailable(TenantId tenant, String walletUnitServiceUrl, String email, String personRef);
 
     /** What the Wallet Unit Service says of a ticket that exists and has not expired. */
     enum Status {

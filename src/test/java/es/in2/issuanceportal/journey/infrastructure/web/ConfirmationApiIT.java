@@ -357,6 +357,29 @@ class ConfirmationApiIT {
     }
 
     @Test
+    @DisplayName("C3 — postConfirmation_ticketEmailOfAnotherPerson_isConflictAndTheEmailIsNotVerifiedInTheJourney")
+    void postConfirmation_ticketEmailOfAnotherPerson_isConflictAndTheEmailIsNotVerifiedInTheJourney()
+            throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
+
+        mvc.perform(confirmation(holder, "{\"email\":\"" + EMAIL + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value("email_of_another_person"))
+                .andExpect(jsonPath("$.credential_offer_uri").doesNotExist());
+
+        mvc.perform(MockMvcRequestBuilders.get(CONTEXT + "/api/v1/journey").contextPath(CONTEXT).with(host())
+                        .with(holder.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email_verification.verified").value(false));
+        assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.EMAIL)).isEmpty();
+        assertThat(processOf(holder)).isNotNull();
+        assertThat(ticketResults()).containsExactly(TicketOutcome.FAILED);
+    }
+
+    @Test
     @DisplayName("ES-07 — postConfirmation_afterTheTicketFailed_renewsTheOfferOfTheSameProcess")
     void postConfirmation_afterTheTicketFailed_renewsTheOfferOfTheSameProcess() throws Exception {
         configure(CONFIG_WITH_ONBOARDING);

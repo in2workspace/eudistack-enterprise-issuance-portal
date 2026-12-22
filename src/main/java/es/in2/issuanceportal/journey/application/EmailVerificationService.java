@@ -10,15 +10,19 @@ import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
 import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeCheck;
 import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail.EmailCodeOutcome;
 import es.in2.issuanceportal.journey.application.port.JourneyRepository;
+import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
+import es.in2.issuanceportal.journey.application.port.OnboardingTickets;
 import es.in2.issuanceportal.journey.domain.EmailAddress;
 import es.in2.issuanceportal.journey.domain.EmailLanguage;
 import es.in2.issuanceportal.journey.domain.EmailVerification;
 import es.in2.issuanceportal.journey.domain.InvalidEmailException;
 import es.in2.issuanceportal.journey.domain.Journey;
+import es.in2.issuanceportal.journey.domain.config.Onboarding;
 import es.in2.issuanceportal.journey.domain.JourneyState;
 import es.in2.issuanceportal.journey.domain.JourneyStep;
 import es.in2.issuanceportal.session.api.EmailRecord;
 import es.in2.issuanceportal.session.api.EmailVerificationRecord;
+import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.HolderRef;
 import es.in2.issuanceportal.session.api.InvalidSectionException;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
@@ -53,6 +57,10 @@ import java.util.UUID;
  * else and never given back, and per journey, counted in the locked row. Every check that reaches the second
  * counts, whatever its answer, so what it counts is committed also when it answers an error.
  *
+ * <p>In a tenant with onboarding, for a holder with a person reference, a correct code is followed by a question to
+ * the Wallet Unit Service, outside any transaction: whether the email is in the account of another person. Until it
+ * answers, the code is spent and the email is not verified; a failure to answer lets the verification go on as before.
+ *
  * <p>Neither the email, the code nor its hash reaches a log or the trail.
  */
 @Slf4j
@@ -72,10 +80,12 @@ public class EmailVerificationService {
     private final JourneyAuditTrail trail;
     private final TransactionOperations transactions;
     private final Clock clock;
+    private final OnboardingTickets tickets;
 
     EmailVerificationService(JourneyAccess access, JourneyRepository journeys, JourneySessions sessions,
                              PortalConfigService configs, EmailCodeMailer mailer, EmailCodeRateLimit clientLimit,
-                             EmailCodeCheckRateLimit checkLimit, JourneyAuditTrail trail, TransactionOperations transactions, Clock clock) {
+                             EmailCodeCheckRateLimit checkLimit, JourneyAuditTrail trail, TransactionOperations transactions, Clock clock,
+                             OnboardingTickets tickets) {
         this.access = access;
         this.journeys = journeys;
         this.sessions = sessions;
@@ -86,6 +96,7 @@ public class EmailVerificationService {
         this.trail = trail;
         this.transactions = transactions;
         this.clock = clock;
+        this.tickets = tickets;
     }
 
     /**
@@ -181,16 +192,19 @@ public class EmailVerificationService {
         access.requireActive(tenant, holder);
         UUID journeyId = sessions.journeyOf(tenant, holder)
                 .orElseThrow(() -> new ProblemException(ProblemCode.JOURNEY_CLOSED));
+        Optional<EmailCheckTarget> target = emailCheckTarget(tenant, journeyId);
         Checked checked = Objects.requireNonNull(
-                transactions.execute(status -> checkLocked(tenant, journeyId, code)));
+                transactions.execute(status -> checkLocked(tenant, journeyId, code, target.isPresent())));
         if (checked instanceof Checked.Limited(Duration retryAfter)) {
             traceCheck(tenant, journeyId, EmailCodeCheck.TOO_MANY_REQUESTS);
             throw new ProblemException(ProblemCode.TOO_MANY_REQUESTS, retryAfter);
         }
-        EmailVerification.Check.Outcome outcome = ((Checked.Answered) checked).outcome();
-        switch (outcome) {
+        Checked.Answered answered = (Checked.Answered) checked;
+        switch (answered.outcome()) {
             case VERIFIED -> {
-                // Nothing to refuse: the caller answers success.
+                if (answered.deferred() != null) {
+                    finishVerification(tenant, journeyId, target.orElseThrow(), answered.deferred());
+                }
             }
             case INVALID_CODE -> throw new ProblemException(ProblemCode.INVALID_CODE);
             case EXPIRED_CODE -> throw new ProblemException(ProblemCode.EXPIRED_CODE);
@@ -201,14 +215,49 @@ public class EmailVerificationService {
     /** What the locked part of a check came to: it was answered, or the limit per journey refused it. */
     private sealed interface Checked {
 
-        record Answered(EmailVerification.Check.Outcome outcome) implements Checked {
+        /** @param deferred what to complete once the Wallet Unit Service has answered; {@code null} when nothing waits */
+        record Answered(EmailVerification.Check.Outcome outcome, Deferred deferred) implements Checked {
         }
 
         record Limited(Duration retryAfter) implements Checked {
         }
     }
 
-    private Checked checkLocked(TenantId tenant, UUID journeyId, String code) {
+    /** A verification waiting for the email check: the email and the state the journey takes if it is free. */
+    private record Deferred(String email, EmailVerification verified, String spentCodeHash) {
+
+        @Override
+        public String toString() {
+            return "Deferred[redacted]";
+        }
+    }
+
+    /** Where to ask and who is asking, for a tenant with onboarding and a holder with a person reference. */
+    private record EmailCheckTarget(String walletUnitServiceUrl, String personRef) {
+
+        @Override
+        public String toString() {
+            return "EmailCheckTarget[redacted]";
+        }
+    }
+
+    /** Empty when nothing is to be asked. A configuration or an identity that cannot be read is nothing to ask. */
+    private Optional<EmailCheckTarget> emailCheckTarget(TenantId tenant, UUID journeyId) {
+        try {
+            Onboarding onboarding = configs.current(tenant).settings().onboarding();
+            if (onboarding == null || !onboarding.enabled() || onboarding.walletUnitServiceUrl() == null
+                    || onboarding.walletUnitServiceUrl().isBlank()) {
+                return Optional.empty();
+            }
+            return sessions.read(tenant, journeyId, Section.IDENTITY).map(HolderIdentity::fromJson)
+                    .flatMap(HolderIdentity::personRefIfKnown)
+                    .map(personRef -> new EmailCheckTarget(onboarding.walletUnitServiceUrl(), personRef));
+        } catch (ProblemException | InvalidSectionException _) {
+            return Optional.empty();
+        }
+    }
+
+    private Checked checkLocked(TenantId tenant, UUID journeyId, String code, boolean emailCheckFollows) {
         Journey journey = lock(tenant, journeyId);
         requireInProgress(journey);
         // No code pending: never sent, or already verified (ES-03).
@@ -220,15 +269,53 @@ public class EmailVerificationService {
             return new Checked.Limited(count.retryAfter().get());
         }
         EmailVerification.Check check = count.next().check(journeyId, code, clock.instant());
-        // Whatever the outcome, the section is written: the check was counted (EC-02).
-        sessions.write(tenant, journeyId, Section.EMAIL_VERIFICATION, toRecord(check.next()).toJson());
-        if (check.outcome() == EmailVerification.Check.Outcome.VERIFIED) {
+        boolean deferred = emailCheckFollows && check.outcome() == EmailVerification.Check.Outcome.VERIFIED;
+        // Whatever the outcome, the section is written: the check was counted (EC-02). When the email check follows,
+        // the code is spent but the email is not verified until the check says so.
+        EmailVerification written = deferred ? count.next().withCodeSpent(clock.instant()) : check.next();
+        sessions.write(tenant, journeyId, Section.EMAIL_VERIFICATION, toRecord(written).toJson());
+        if (check.outcome() == EmailVerification.Check.Outcome.VERIFIED && !deferred) {
             sessions.write(tenant, journeyId, Section.EMAIL, new EmailRecord(pending.pendingEmail()).toJson());
             reachEmailVerified(tenant, journey);
         }
         trail.append(tenant, new JourneyAuditTrail.EmailCodeChecked(UUID.randomUUID(), journeyId,
                 resultOf(check.outcome()), clock.instant()));
-        return new Checked.Answered(check.outcome());
+        return new Checked.Answered(check.outcome(),
+                deferred ? new Deferred(pending.pendingEmail(), check.next(), written.codeHash()) : null);
+    }
+
+    /**
+     * Asks whether the email is free for this person, outside any transaction. Any failure to answer lets the
+     * verification go on (the warning has no data); a taken email leaves it as it is: not verified, code spent.
+     */
+    private void finishVerification(TenantId tenant, UUID journeyId, EmailCheckTarget target, Deferred deferred) {
+        if (!emailAvailable(tenant, journeyId, target, deferred.email())) {
+            throw new ProblemException(ProblemCode.EMAIL_OF_ANOTHER_PERSON);
+        }
+        transactions.executeWithoutResult(status -> {
+            Journey journey = lock(tenant, journeyId);
+            requireInProgress(journey);
+            // A new code sent meanwhile has replaced the spent one: this verification is not the journey's any more.
+            boolean unchanged = readVerification(tenant, journeyId)
+                    .filter(current -> deferred.spentCodeHash().equals(current.codeHash())).isPresent();
+            if (!unchanged) {
+                throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+            }
+            sessions.write(tenant, journeyId, Section.EMAIL_VERIFICATION, toRecord(deferred.verified()).toJson());
+            sessions.write(tenant, journeyId, Section.EMAIL, new EmailRecord(deferred.email()).toJson());
+            reachEmailVerified(tenant, journey);
+        });
+    }
+
+    private boolean emailAvailable(TenantId tenant, UUID journeyId, EmailCheckTarget target, String email) {
+        try {
+            return tickets.emailAvailable(tenant, target.walletUnitServiceUrl(), email, target.personRef());
+        } catch (OnboardingTicketException e) {
+            log.warn("Email check of journey {} not answered: {}", journeyId, e.reason());
+        } catch (RuntimeException e) {
+            log.warn("Email check of journey {} failed: {}", journeyId, e.getClass().getSimpleName());
+        }
+        return true;
     }
 
     private static EmailCodeCheck resultOf(EmailVerification.Check.Outcome outcome) {
@@ -348,7 +435,7 @@ public class EmailVerificationService {
                 stored.attempts(), stored.sends(), stored.lastSentAt(), stored.voidedCodeHashes(), stored.checks());
     }
 
-    private static EmailVerificationRecord toRecord(EmailVerification verification) {
+    static EmailVerificationRecord toRecord(EmailVerification verification) {
         return new EmailVerificationRecord(verification.pendingEmail(), verification.codeHash(),
                 verification.codeExpiresAt(), verification.attempts(), verification.sends(),
                 verification.lastSentAt(), verification.voidedCodeHashes(), verification.checks());

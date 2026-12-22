@@ -134,13 +134,24 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
      * @param id        opaque, assigned by the Authentic source module, stable within the journey and at
      *                  most 64 characters
      * @param sourceRef the source's own reference. Never leaves the service nor reaches a log
+     * @param issuedAt  when the attestation of the request was issued; {@code null} if it never was, and for a section
+     *                  written before the field existed
      * @param claims    the attestation data placed from the source, by claim name; empty unless the
      *                  request carries data
      * @param preview   what the Data step shows; {@code null} unless the request carries data
      */
     public record Request(String id, String sourceRef, Status status, List<String> mismatchedFields,
-                          boolean renewal, String requestedBy, Instant requestedAt, String displayIdentifier,
-                          String organization, Map<String, Object> claims, Preview preview) {
+                          boolean renewal, String requestedBy, Instant requestedAt, Instant issuedAt,
+                          String displayIdentifier, String organization, Map<String, Object> claims,
+                          Preview preview) {
+
+        /** A request that was never issued. */
+        public Request(String id, String sourceRef, Status status, List<String> mismatchedFields, boolean renewal,
+                       String requestedBy, Instant requestedAt, String displayIdentifier, String organization,
+                       Map<String, Object> claims, Preview preview) {
+            this(id, sourceRef, status, mismatchedFields, renewal, requestedBy, requestedAt, null, displayIdentifier,
+                    organization, claims, preview);
+        }
 
         public Request {
             mismatchedFields = mismatchedFields == null ? List.of() : List.copyOf(mismatchedFields);
@@ -150,13 +161,13 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
         /** The same request with another status: how the holder puts it under review. */
         public Request withStatus(Status other) {
             return new Request(id, sourceRef, other, mismatchedFields, renewal, requestedBy, requestedAt,
-                    displayIdentifier, organization, claims, preview);
+                    issuedAt, displayIdentifier, organization, claims, preview);
         }
 
         private RequestDocument toDocument() {
             return new RequestDocument(id, sourceRef, status.code(), mismatchedFields.isEmpty() ? null : mismatchedFields,
-                    renewal, requestedBy, requestedAt, displayIdentifier, organization,
-                    claims.isEmpty() ? null : claims, preview);
+                    renewal, requestedBy, requestedAt, issuedAt, displayIdentifier,
+                    organization, claims.isEmpty() ? null : claims, preview);
         }
 
         private static Request fromDocument(RequestDocument document, int index) {
@@ -175,7 +186,7 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
             }
             return new Request(document.id(), document.sourceRef(), status, document.mismatchedFields(),
                     document.renewal(), document.requestedBy(), document.requestedAt(),
-                    document.displayIdentifier(), document.organization(), document.claims(),
+                    document.issuedAt(), document.displayIdentifier(), document.organization(), document.claims(),
                     document.preview());
         }
 
@@ -231,6 +242,7 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
                            @JsonProperty("renewal") boolean renewal,
                            @JsonProperty("requested_by") String requestedBy,
                            @JsonProperty("requested_at") Instant requestedAt,
+                           @JsonProperty("issued_at") Instant issuedAt,
                            @JsonProperty("display_identifier") String displayIdentifier,
                            @JsonProperty("organization") String organization,
                            @JsonProperty("claims") Map<String, Object> claims,

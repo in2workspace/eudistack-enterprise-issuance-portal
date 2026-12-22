@@ -14,11 +14,21 @@ import java.util.Map;
  * @param mismatchedFields what does not match, when the source says it; empty otherwise
  * @param requestedBy      who asked for the request, as the source gives it; {@code null} if it does not
  * @param requestedAt      when it was made; {@code null} if the source does not give it
+ * @param issuedAt         when the attestation of this request was issued; {@code null} if it never was. A request
+ *                         already issued is as available as any other: only the interface tells them apart
  * @param attributes       the request's data by the source's own names
  */
 public record SourceRequest(String sourceRef, RequestStatus status, List<MismatchedField> mismatchedFields,
-                            boolean renewal, String requestedBy, Instant requestedAt, String displayIdentifier,
-                            String organization, Map<String, Object> attributes) {
+                            boolean renewal, String requestedBy, Instant requestedAt, Instant issuedAt,
+                            String displayIdentifier, String organization, Map<String, Object> attributes) {
+
+    /** A request that was never issued. */
+    public SourceRequest(String sourceRef, RequestStatus status, List<MismatchedField> mismatchedFields,
+                         boolean renewal, String requestedBy, Instant requestedAt, String displayIdentifier,
+                         String organization, Map<String, Object> attributes) {
+        this(sourceRef, status, mismatchedFields, renewal, requestedBy, requestedAt, null, displayIdentifier,
+                organization, attributes);
+    }
 
     public SourceRequest {
         if (sourceRef == null || sourceRef.isBlank()) {
@@ -34,7 +44,7 @@ public record SourceRequest(String sourceRef, RequestStatus status, List<Mismatc
     /** The same request with another status: how a request already under review stays so. */
     public SourceRequest withStatus(RequestStatus other) {
         return new SourceRequest(sourceRef, other, mismatchedFields, renewal, requestedBy, requestedAt,
-                displayIdentifier, organization, attributes);
+                issuedAt, displayIdentifier, organization, attributes);
     }
 
     @Override

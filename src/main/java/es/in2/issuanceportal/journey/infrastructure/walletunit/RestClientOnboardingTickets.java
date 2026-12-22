@@ -1,6 +1,7 @@
 package es.in2.issuanceportal.journey.infrastructure.walletunit;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicket;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
@@ -46,6 +47,7 @@ import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 final class RestClientOnboardingTickets implements OnboardingTickets {
 
     private static final String PATH = "/onboarding-tickets";
+    private static final String EMAIL_OF_ANOTHER_PERSON = "email_of_another_person";
     private static final String BEARER = "Bearer ";
 
     /** Status and withdrawal calls in progress per tenant, and the circuit that stops them (as the issuance API's). */
@@ -71,7 +73,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
 
     @Override
     public OnboardingTicket request(TenantId tenant, String walletUnitServiceUrl, String email,
-                                    String credentialOffer, Duration expiresIn) {
+                                    String credentialOffer, Duration expiresIn, String personRef) {
         SystemToken token;
         try {
             token = systemTokens.tokenFor(tenant);
@@ -88,9 +90,10 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
                     .contentType(MediaType.APPLICATION_JSON)
                     .accept(MediaType.APPLICATION_JSON)
                     .header(AUTHORIZATION, BEARER + token.value())
-                    .body(new RequestBody(email, credentialOffer, expiresIn.toSeconds()))
+                    .body(new RequestBody(email, credentialOffer, expiresIn.toSeconds(), personRef))
                     .exchange((req, res) -> new Answer(res.getStatusCode(),
-                            res.getStatusCode().is2xxSuccessful() ? res.bodyTo(ResponseBody.class) : null, null));
+                            res.getStatusCode().is2xxSuccessful() ? res.bodyTo(ResponseBody.class) : null, null,
+                            res.getStatusCode().value() == 409 && isEmailOfAnotherPerson(problemOf(res))));
         } catch (ResourceAccessException e) {
             log.warn("The Wallet Unit Service of tenant {} did not answer: {}", tenant,
                     e.getCause() == null ? "I/O error" : e.getCause().getClass().getSimpleName());
@@ -111,6 +114,9 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
                 systemTokens.invalidate(tenant);
                 throw new OnboardingTicketException(Reason.NOT_AUTHORIZED);
             }
+            if (answer.emailOfAnotherPerson) {
+                throw new OnboardingTicketException(Reason.EMAIL_OF_ANOTHER_PERSON);
+            }
             throw new OnboardingTicketException(
                     answer.status.is4xxClientError() ? Reason.REJECTED : Reason.UNAVAILABLE);
         }
@@ -124,6 +130,30 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         log.info("Onboarding ticket obtained for tenant {}", tenant);
         return new OnboardingTicket(body.onboardingUrl, sentAt.plusSeconds(body.expiresIn),
                 ticketIdOf(tenant, body.ticketId));
+    }
+
+    @Override
+    public boolean emailAvailable(TenantId tenant, String walletUnitServiceUrl, String email, String personRef) {
+        SystemToken token = tokenFor(tenant);
+        Answer answer = send(tenant, () -> http.post()
+                .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/email-check")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .header(AUTHORIZATION, BEARER + token.value())
+                .body(new EmailCheckBody(email, personRef))
+                .exchange((req, res) -> new Answer(res.getStatusCode(), null, null,
+                        res.getStatusCode().is2xxSuccessful() ? res.bodyTo(EmailCheckAnswer.class) : null, false)));
+        if (answer.status.value() == 404) {
+            log.warn("The Wallet Unit Service of tenant {} does not have the email check", tenant);
+            throw new OnboardingTicketException(Reason.NOT_SUPPORTED);
+        }
+        failIfNotSuccessful(tenant, answer);
+        Boolean available = answer.emailCheck == null ? null : answer.emailCheck.available;
+        if (available == null) {
+            log.warn("The Wallet Unit Service of tenant {} answered the email check without a boolean", tenant);
+            throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
+        }
+        return available;
     }
 
     @Override
@@ -275,14 +305,56 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 
-    private record Answer(HttpStatusCode status, ResponseBody body, StatusBody statusBody) {
+    private record Answer(HttpStatusCode status, ResponseBody body, StatusBody statusBody, EmailCheckAnswer emailCheck,
+                          boolean emailOfAnotherPerson) {
+
+        Answer(HttpStatusCode status, ResponseBody body, StatusBody statusBody) {
+            this(status, body, statusBody, null, false);
+        }
+
+        Answer(HttpStatusCode status, ResponseBody body, StatusBody statusBody, boolean emailOfAnotherPerson) {
+            this(status, body, statusBody, null, emailOfAnotherPerson);
+        }
+    }
+
+    /** The code of a problem: the service writes it as the {@code type}, and accepts it as {@code code} too. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record ProblemBody(@JsonProperty("type") String type, @JsonProperty("code") String code) {
+    }
+
+    /** A body that cannot be read is no code: the 409 stays a plain rejection. */
+    private static ProblemBody problemOf(RestClient.RequestHeadersSpec.ConvertibleClientHttpResponse response) {
+        try {
+            return response.bodyTo(ProblemBody.class);
+        } catch (RestClientException _) {
+            return null;
+        }
+    }
+
+    private static boolean isEmailOfAnotherPerson(ProblemBody problem) {
+        return problem != null && (EMAIL_OF_ANOTHER_PERSON.equals(problem.type)
+                || EMAIL_OF_ANOTHER_PERSON.equals(problem.code));
+    }
+
+    /** The body of {@code POST /onboarding-tickets/email-check}. It holds the email. */
+    private record EmailCheckBody(@JsonProperty("email") String email, @JsonProperty("personRef") String personRef) {
+
+        @Override
+        public String toString() {
+            return "EmailCheckBody[redacted]";
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record EmailCheckAnswer(@JsonProperty("available") Boolean available) {
     }
 
     /** The body of {@code POST /onboarding-tickets}. It holds the email and the offer. */
     private record RequestBody(
             @JsonProperty("email") String email,
             @JsonProperty("credentialOffer") String credentialOffer,
-            @JsonProperty("expiresIn") long expiresIn) {
+            @JsonProperty("expiresIn") long expiresIn,
+            @JsonProperty("personRef") @JsonInclude(JsonInclude.Include.NON_NULL) String personRef) {
 
         @Override
         public String toString() {

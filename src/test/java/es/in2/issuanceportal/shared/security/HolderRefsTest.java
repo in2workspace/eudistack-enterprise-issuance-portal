@@ -53,6 +53,21 @@ class HolderRefsTest {
     }
 
     @Test
+    void personRefOf_issuerAndSubject_isTheHexOfTheHmacSha256OfTheLabelAndBothSeparatedByNulBytes() {
+        // Computed outside the service: HMAC-SHA256 of 'eudistack-wallet-person\0iss\0sub' under the key
+        assertThat(holders.personRefOf(principal(ISSUER, "holder-1")))
+                .isEqualTo("73f5fce8151c5cad3cb439201d5c867355571f6a7c27bc1e0f35790985cf0dca")
+                .matches("[A-Za-z0-9_-]{16,128}")
+                .isNotEqualTo(holders.of(principal(ISSUER, "holder-1")).value());
+    }
+
+    @Test
+    void personRefOf_boundaryMovedOrTokenWithoutSubject_givesAnotherReferenceOrIsUnauthenticated() {
+        assertThat(holders.personRefOf(principal("ab", "c"))).isNotEqualTo(holders.personRefOf(principal("a", "bc")));
+        assertThatThrownBy(() -> holders.personRefOf(principal(ISSUER, null))).isInstanceOf(ProblemException.class);
+    }
+
+    @Test
     void of_tokenWithoutIssuerOrSubject_isUnauthenticated() {
         assertThatThrownBy(() -> holders.of(principal(ISSUER, null)))
                 .isInstanceOfSatisfying(ProblemException.class,
