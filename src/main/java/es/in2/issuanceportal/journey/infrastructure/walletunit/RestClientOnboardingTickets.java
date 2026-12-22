@@ -10,6 +10,11 @@ import es.in2.issuanceportal.shared.systemtoken.SystemToken;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenProvider;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenUnavailableException;
 import es.in2.issuanceportal.shared.tenant.TenantId;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadConfig;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -20,7 +25,10 @@ import org.springframework.web.client.RestClientException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 
@@ -40,12 +48,23 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
     private static final String PATH = "/onboarding-tickets";
     private static final String BEARER = "Bearer ";
 
+    /** Status and withdrawal calls in progress per tenant, and the circuit that stops them (as the issuance API's). */
+    private static final int MAX_CONCURRENT_PER_TENANT = 20;
+    private static final int CIRCUIT_MINIMUM_CALLS = 10;
+    private static final float CIRCUIT_FAILURE_RATE_PERCENT = 50;
+    private static final Duration CIRCUIT_WAIT_IN_OPEN_STATE = Duration.ofSeconds(30);
+
     private final RestClient http;
+    private final RestClient quickHttp;
+    private final Map<String, Bulkhead> bulkheads = new ConcurrentHashMap<>();
+    private final Map<String, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
     private final SystemTokenProvider systemTokens;
     private final Clock clock;
 
-    RestClientOnboardingTickets(RestClient http, SystemTokenProvider systemTokens, Clock clock) {
+    RestClientOnboardingTickets(RestClient http, RestClient quickHttp, SystemTokenProvider systemTokens,
+                                Clock clock) {
         this.http = http;
+        this.quickHttp = quickHttp;
         this.systemTokens = systemTokens;
         this.clock = clock;
     }
@@ -103,13 +122,18 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
             throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
         }
         log.info("Onboarding ticket obtained for tenant {}", tenant);
-        return new OnboardingTicket(body.onboardingUrl, sentAt.plusSeconds(body.expiresIn), ticketIdOf(body.ticketId));
+        return new OnboardingTicket(body.onboardingUrl, sentAt.plusSeconds(body.expiresIn),
+                ticketIdOf(tenant, body.ticketId));
     }
 
     @Override
     public Status status(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
         SystemToken token = tokenFor(tenant);
-        Answer answer = send(tenant, () -> http.get()
+        return guarded("status", tenant, () -> readStatus(tenant, token, walletUnitServiceUrl, ticketId));
+    }
+
+    private Status readStatus(TenantId tenant, SystemToken token, String walletUnitServiceUrl, UUID ticketId) {
+        Answer answer = send(tenant, () -> quickHttp.get()
                 .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
                 .accept(MediaType.APPLICATION_JSON)
                 .header(AUTHORIZATION, BEARER + token.value())
@@ -134,7 +158,11 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
     @Override
     public Withdrawal withdraw(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
         SystemToken token = tokenFor(tenant);
-        Answer answer = send(tenant, () -> http.delete()
+        return guarded("withdrawal", tenant, () -> delete(tenant, token, walletUnitServiceUrl, ticketId));
+    }
+
+    private Withdrawal delete(TenantId tenant, SystemToken token, String walletUnitServiceUrl, UUID ticketId) {
+        Answer answer = send(tenant, () -> quickHttp.delete()
                 .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/" + ticketId)
                 .accept(MediaType.APPLICATION_JSON)
                 .header(AUTHORIZATION, BEARER + token.value())
@@ -156,6 +184,41 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         throw new OnboardingTicketException(Reason.UNEXPECTED_RESPONSE);
     }
 
+    /**
+     * One call, without retries, with the bulkhead and the circuit breaker of its operation and tenant, so status
+     * checks never take what a withdrawal needs. Only an unavailable service counts against the circuit.
+     */
+    private <T> T guarded(String operation, TenantId tenant, Supplier<T> call) {
+        String name = "onboarding-" + operation + "-" + tenant.value();
+        Bulkhead bulkhead = bulkheads.computeIfAbsent(name, key -> Bulkhead.of(key, BulkheadConfig.custom()
+                .maxConcurrentCalls(MAX_CONCURRENT_PER_TENANT)
+                .maxWaitDuration(Duration.ZERO)
+                .build()));
+        CircuitBreaker circuit = circuitBreakers.computeIfAbsent(name, key -> CircuitBreaker.of(key,
+                CircuitBreakerConfig.custom()
+                        .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                        .slidingWindowSize(CIRCUIT_MINIMUM_CALLS)
+                        .minimumNumberOfCalls(CIRCUIT_MINIMUM_CALLS)
+                        .failureRateThreshold(CIRCUIT_FAILURE_RATE_PERCENT)
+                        .waitDurationInOpenState(CIRCUIT_WAIT_IN_OPEN_STATE)
+                        .permittedNumberOfCallsInHalfOpenState(1)
+                        .recordException(e -> e instanceof OnboardingTicketException failure
+                                && failure.reason() == Reason.UNAVAILABLE)
+                        .build()));
+        if (!bulkhead.tryAcquirePermission()) {
+            log.debug("Too many {} calls of tenant {} in progress: not called", operation, tenant);
+            throw new OnboardingTicketException(Reason.UNAVAILABLE);
+        }
+        try {
+            return circuit.executeSupplier(call);
+        } catch (CallNotPermittedException _) {
+            log.debug("The {} circuit of tenant {} is open: not called", operation, tenant);
+            throw new OnboardingTicketException(Reason.UNAVAILABLE);
+        } finally {
+            bulkhead.onComplete();
+        }
+    }
+
     private SystemToken tokenFor(TenantId tenant) {
         try {
             return systemTokens.tokenFor(tenant);
@@ -165,7 +228,7 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         }
     }
 
-    private Answer send(TenantId tenant, java.util.function.Supplier<Answer> call) {
+    private Answer send(TenantId tenant, Supplier<Answer> call) {
         try {
             return call.get();
         } catch (ResourceAccessException e) {
@@ -192,16 +255,20 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         throw new OnboardingTicketException(answer.status.is4xxClientError() ? Reason.REJECTED : Reason.UNAVAILABLE);
     }
 
-    /** The id is optional for the reader: a service that sends none, or one that is not a UUID, gives a ticket without it. */
-    private static UUID ticketIdOf(String value) {
-        if (value == null) {
-            return null;
+    /**
+     * The id is optional for the reader: a service that sends none, or one that is not a UUID, still gives a ticket.
+     * The contract requires it, so it is warned: that ticket cannot be withdrawn nor seen as opened.
+     */
+    private static UUID ticketIdOf(TenantId tenant, String value) {
+        if (value != null) {
+            try {
+                return UUID.fromString(value);
+            } catch (IllegalArgumentException _) {
+                // Warned below; the value itself is never logged.
+            }
         }
-        try {
-            return UUID.fromString(value);
-        } catch (IllegalArgumentException _) {
-            return null;
-        }
+        log.warn("The Wallet Unit Service of tenant {} sent a ticket without a valid id", tenant);
+        return null;
     }
 
     private static String stripTrailingSlash(String url) {

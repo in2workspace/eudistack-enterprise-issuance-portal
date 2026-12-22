@@ -222,6 +222,56 @@ class SavedApiIT extends JourneyRequestsIT {
         mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].status").value("available"));
     }
 
+    @Test
+    @DisplayName("UX 7 — getSaved_walletAccepted_isSavedTrueAndTheJourneyShowsIt")
+    void getSaved_walletAccepted_isSavedTrueAndTheJourneyShowsIt() throws Exception {
+        TestHolder holder = confirmedJourney();
+        issuer.api().statusOf(jdbc.sql("SELECT issuance_process_id FROM \"sandbox_issuance_portal\".journey_issuance "
+                + "WHERE journey_id = :id AND request_id = 'r1'").param("id", journeyOf(holder))
+                .query(UUID.class).single(), "ISSUED");
+
+        for (int check = 0; check < 2; check++) {
+            mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.saved").value(true)).andExpect(jsonPath("$.opened").value(false));
+        }
+
+        mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].status").value("saved"));
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_requestWithoutProcess_is409StepNotAllowed")
+    void getSaved_requestWithoutProcess_is409StepNotAllowed() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        for (String id : List.of("r2", "r9")) {
+            mvc.perform(get(holder, saved(id)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.type").value("step_not_allowed"));
+        }
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_idOfMoreThanSixtyFourCharacters_is400")
+    void getSaved_idOfMoreThanSixtyFourCharacters_is400() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(get(holder, saved("r".repeat(65))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.type").value("bad_request"));
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_endedJourney_is410JourneyClosed")
+    void getSaved_endedJourney_is410JourneyClosed() throws Exception {
+        TestHolder holder = confirmedJourney();
+        jdbc.sql("UPDATE \"sandbox_issuance_portal\".journey SET ended_at = now() WHERE id = :id")
+                .param("id", journeyOf(holder)).update();
+
+        mvc.perform(get(holder, saved("r1")))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.type").value("journey_closed"));
+    }
+
     /** POST /journey with the holder's token, then the identity of the simulated person 00000001R. */
     private UUID openJourneyWithIdentity(TestHolder holder) throws Exception {
         mvc.perform(post(holder, "/journey", null).accept(MediaType.APPLICATION_JSON)).andExpect(status().is2xxSuccessful());
