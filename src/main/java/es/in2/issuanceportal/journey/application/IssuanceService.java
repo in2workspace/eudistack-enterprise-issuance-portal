@@ -444,11 +444,9 @@ public class IssuanceService {
         }
         Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
                 .flatMap(section -> section.entry(requestId));
-        if (!evenIfAddressWorks) {
-            if (entry.isPresent() && entry.get().offerUri().isPresent()
-                    && clock.instant().isBefore(deliveredAddressExpiry(entry.get()))) {
-                throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
-            }
+        if (!evenIfAddressWorks && entry.isPresent() && entry.get().offerUri().isPresent()
+                && clock.instant().isBefore(deliveredAddressExpiry(entry.get()))) {
+            throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
         }
         return new Renewal(requestId, process.issuanceProcessId(), address, settings.onboarding(), null,
                 entry.orElse(null));
