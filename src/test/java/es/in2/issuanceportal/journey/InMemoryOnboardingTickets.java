@@ -56,6 +56,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     private OnboardingTicketException.Reason emailCheckFailure;
     private boolean emailAvailable = true;
     private final List<EmailCheck> emailChecks = new ArrayList<>();
+    private RuntimeException withdrawError;
     private boolean askedInTransaction;
 
     public InMemoryOnboardingTickets(Clock clock) {
@@ -79,6 +80,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
         emailCheckFailure = null;
         emailAvailable = true;
         emailChecks.clear();
+        withdrawError = null;
         askedInTransaction = false;
     }
 
@@ -105,6 +107,11 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     /** From now on, {@link #emailAvailable} fails with this reason ({@code null}: answers again). */
     public synchronized void failEmailCheckWith(OnboardingTicketException.Reason reason) {
         this.emailCheckFailure = reason;
+    }
+
+    /** From now on, {@link #withdraw} throws this, as an error the adapter does not map. */
+    public synchronized void breakWithdrawalWith(RuntimeException error) {
+        this.withdrawError = error;
     }
 
     /** The holder opened the ticket and the wallet kept it: it answers {@code opened} until it expires. */
@@ -174,6 +181,9 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     public synchronized Withdrawal withdraw(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
         askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         withdrawCalls.add(ticketId);
+        if (withdrawError != null) {
+            throw withdrawError;
+        }
         if (withdrawFailure != null) {
             throw new OnboardingTicketException(withdrawFailure);
         }

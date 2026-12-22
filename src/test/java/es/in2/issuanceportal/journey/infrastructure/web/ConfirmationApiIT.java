@@ -60,6 +60,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -169,6 +170,11 @@ class ConfirmationApiIT {
         @Override
         public IssuanceResult renewOffer(TenantId tenant, UUID processId) {
             return delegate.renewOffer(tenant, processId);
+        }
+
+        @Override
+        public Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+            return delegate.lifeCycleStatus(tenant, processId);
         }
     }
 

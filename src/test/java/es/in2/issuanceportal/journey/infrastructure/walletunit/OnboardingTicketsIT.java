@@ -454,6 +454,38 @@ class OnboardingTicketsIT {
         answers(created());
 
         assertThat(request(client()).ticketId()).isNull();
+        // The contract requires it: it is not silent.
+        assertThat(logs.list).anyMatch(event -> event.getFormattedMessage().contains("without a valid id"));
+    }
+
+    @Test
+    @DisplayName("QR opened — status and withdrawal are waited for three seconds, less than the ticket")
+    void statusAndWithdrawal_slowService_giveUpBeforeTheRequestTimeout() {
+        walletUnitService.stubFor(get(urlEqualTo(TICKET_PATH)).willReturn(aResponse().withFixedDelay(4_000)));
+        walletUnitService.stubFor(delete(urlEqualTo(TICKET_PATH))
+                .willReturn(aResponse().withStatus(204).withFixedDelay(4_000)));
+        OnboardingTickets client = client(Duration.ofSeconds(10));
+
+        assertThat(failureOf(() -> client.status(SANDBOX, url(), TICKET_ID)).reason())
+                .isEqualTo(Reason.UNAVAILABLE);
+        assertThat(failureOf(() -> client.withdraw(SANDBOX, url(), TICKET_ID)).reason())
+                .isEqualTo(Reason.UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("QR opened — after ten failures the status circuit opens, and the withdrawal keeps its own")
+    void status_repeatedFailures_openOnlyTheStatusCircuit() {
+        walletUnitService.stubFor(get(urlEqualTo(TICKET_PATH)).willReturn(status(503)));
+        walletUnitService.stubFor(delete(urlEqualTo(TICKET_PATH)).willReturn(aResponse().withStatus(204)));
+        OnboardingTickets client = client();
+
+        for (int call = 0; call < 12; call++) {
+            assertThat(failureOf(() -> client.status(SANDBOX, url(), TICKET_ID)).reason())
+                    .isEqualTo(Reason.UNAVAILABLE);
+        }
+
+        assertThat(walletUnitService.findAll(getRequestedFor(urlEqualTo(TICKET_PATH)))).hasSize(10);
+        assertThat(client.withdraw(SANDBOX, url(), TICKET_ID)).isEqualTo(OnboardingTickets.Withdrawal.WITHDRAWN);
     }
 
     @ParameterizedTest
