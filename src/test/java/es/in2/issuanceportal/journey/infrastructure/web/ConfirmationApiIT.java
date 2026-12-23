@@ -70,6 +70,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -952,6 +955,8 @@ class ConfirmationApiIT {
 
         assertThat(issuer.api().calls()).isEmpty();
         assertThat(tickets.calls()).isEmpty();
+        // EUD-419 AC-07: there is no request to confirm, so there is no confirmation to record.
+        verify(trail, never()).append(any(), any(JourneyAuditTrail.RequestConfirmed.class));
     }
 
     @Test

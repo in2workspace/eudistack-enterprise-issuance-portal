@@ -424,6 +424,111 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
             assertThat(confirmations()).hasSize(1);
         }
 
+        @Test
+        @DisplayName("AC-03 — the email is not verified")
+        void confirmation_emailNotVerified_leavesOnlyTheRequestAndTheReason() throws Exception {
+            // Arrange
+            TestHolder holder = entitled(TestHolder.of(SANDBOX, holderRefs));
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            assertDenied(holder, response, "r1", "EmailNotVerified");
+            assertThat(requestsTo(ISSUANCES_PATH)).isEmpty();
+            assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.ISSUANCE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("EC-01 — the request is not one of the journey")
+        void confirmation_unknownRequest_leavesRequestNotAvailable() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder, "r9"));
+
+            // Assert
+            assertDenied(holder, response, "r9", "RequestNotAvailable");
+            assertThat(requestsTo(ISSUANCES_PATH)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("AC-04 — the QR still works, and then the request is saved")
+        void confirmation_requestInOfferOrSaved_leavesRequestNotAvailableAndAsksNothing() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            mvc.perform(confirmation(holder)).andExpect(status().isOk());
+            jdbc.sql("DELETE FROM public.audit_outbox").update();
+            int asked = requestsToAnySystem();
+
+            // Act
+            ResultActions withItsQr = mvc.perform(confirmation(holder));
+
+            // Assert
+            assertDenied(holder, withItsQr, "r1", "RequestNotAvailable");
+
+            // Arrange
+            mvc.perform(call(holder, "/journey/requests/r1/saved")).andExpect(status().isNoContent());
+            jdbc.sql("DELETE FROM public.audit_outbox").update();
+
+            // Act
+            ResultActions saved = mvc.perform(confirmation(holder));
+
+            // Assert
+            assertDenied(holder, saved, "r1", "RequestNotAvailable");
+            assertThat(requestsToAnySystem()).isEqualTo(asked);
+        }
+
+        @Test
+        @DisplayName("AC-07, EC-04 — a call that reaches no journey")
+        void confirmation_withoutRequestOrJourney_leavesNoConfirmation() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            TestHolder withoutJourney = TestHolder.of(SANDBOX, holderRefs);
+
+            // Act
+            mvc.perform(confirmation(holder, "")).andExpect(status().isBadRequest());
+            mvc.perform(confirmation(withoutJourney)).andExpect(status().isGone());
+
+            // Assert
+            assertThat(confirmations()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("ES-01 — the refusal cannot be queued")
+        void confirmation_outboxRejectsTheRefusal_answersTheRefusalAndLogsTheFailure() throws Exception {
+            // Arrange
+            TestHolder holder = entitled(TestHolder.of(SANDBOX, holderRefs));
+            reject("IssuanceRequestConfirmed");
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            response.andExpect(status().isConflict()).andExpect(jsonPath("$.type").value("step_not_allowed"));
+            assertThat(confirmations()).isEmpty();
+            assertThat(rowOf(holder)).containsEntry("state", "in_progress")
+                    .containsEntry("step", "entitlement_confirmed");
+            assertThat(logs.events()).filteredOn(line -> line.getLevel() == Level.ERROR)
+                    .extracting(line -> line.getFormattedMessage())
+                    .containsExactly("Could not record the refused confirmation of journey " + journeyOf(holder));
+            assertThat(logs.text()).doesNotContain(EMAIL, TOKEN_EMAIL, holder.subject());
+        }
+
+        private void assertDenied(TestHolder holder, ResultActions response, String requestId, String reason)
+                throws Exception {
+            response.andExpect(status().isConflict()).andExpect(jsonPath("$.type").value("step_not_allowed"));
+            assertThat(confirmations()).singleElement().satisfies(event -> {
+                assertThat(event.result()).isEqualTo("Denied");
+                assertThat(event.reason()).isEqualTo(reason);
+                assertThat(event.payload().get("resource").asText()).isEqualTo("journey:" + journeyOf(holder));
+                assertThat(event.actorKind()).isEqualTo("Holder");
+                assertThat(event.actorId()).isEqualTo(holder.ref().value());
+                assertThat(event.payload().get("details")).isEqualTo(json("{\"request_id\": \"" + requestId + "\"}"));
+            });
+        }
+
         private void assertRefusedWithoutATrace(TestHolder holder, ResultActions response) throws Exception {
             response.andExpect(status().isServiceUnavailable())
                     .andExpect(jsonPath("$.type").value("service_unavailable"));
