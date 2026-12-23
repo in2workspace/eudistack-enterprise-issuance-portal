@@ -66,6 +66,29 @@ public interface JourneyAuditTrail {
         }
     }
 
+    /** What came of the holder's confirmation of a request (design.md §3.5, AD-23). */
+    enum ConfirmationOutcome {
+
+        /** Accepted: the request has no issuance process, so its issuance is asked for. */
+        ACCEPTED,
+        /** Accepted: the request already has its process, so a new offer of it is asked for. */
+        ACCEPTED_WITH_PROCESS,
+        /** Refused: the journey has no verified email. */
+        EMAIL_NOT_VERIFIED,
+        /** Refused: the request is not one of the journey, is not available, is saved, or its offer still works. */
+        REQUEST_NOT_AVAILABLE,
+        /** Refused: the journey was open when the confirmation arrived and is not any more. */
+        JOURNEY_CLOSED
+    }
+
+    /**
+     * The holder's confirmation of a request (design.md §3.5): the request of the journey by its opaque id and the
+     * result. Never the confirmed data nor a digest of it.
+     */
+    record RequestConfirmed(UUID eventId, UUID journeyId, String requestId, ConfirmationOutcome result,
+                            Instant occurredAt) {
+    }
+
     /** What came of a request to the issuance API. */
     enum IssuanceOutcome {
 
@@ -243,6 +266,8 @@ public interface JourneyAuditTrail {
     }
 
     void append(TenantId tenant, Event event);
+
+    void append(TenantId tenant, RequestConfirmed event);
 
     void append(TenantId tenant, RequestSaved event);
 

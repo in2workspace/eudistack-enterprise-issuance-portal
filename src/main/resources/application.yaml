@@ -157,8 +157,8 @@ issuance-portal:
 # AUDITORIA_CLIENT_BASEURL.
 auditoria:
   source: issuance-portal
-  # The first catalogue that declares the portal's events.
-  catalog-version: 2.5.0
+  # The first catalogue that declares every event of the portal, IssuanceRequestConfirmed included.
+  catalog-version: 2.7.0
   publisher:
     enabled: ${AUDIT_PUBLISHER_ENABLED:false}
   dispatcher:

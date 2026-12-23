@@ -19,6 +19,11 @@ class NoOpJourneyAuditTrail implements JourneyAuditTrail {
     }
 
     @Override
+    public void append(TenantId tenant, RequestConfirmed event) {
+        // Audit is off: nothing is recorded.
+    }
+
+    @Override
     public void append(TenantId tenant, RequestSaved event) {
         // Audit is off: nothing is recorded.
     }

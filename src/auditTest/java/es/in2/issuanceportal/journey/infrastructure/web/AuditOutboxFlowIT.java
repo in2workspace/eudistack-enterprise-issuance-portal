@@ -113,7 +113,7 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
                 assertThat(event.actorKind()).isEqualTo("Holder");
                 assertThat(event.actorId()).isEqualTo(holder.ref().value());
                 assertThat(event.payload().get("resource").asText()).isEqualTo("journey:" + journey);
-                assertThat(event.payload().get("event_version").asText()).isEqualTo("2.5.0");
+                assertThat(event.payload().get("event_version").asText()).isEqualTo("2.7.0");
                 assertThat(event.payload().get("source").asText()).isEqualTo("issuance-portal");
             });
         }

@@ -27,6 +27,7 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
     private static final String STATE = "state";
     private static final String REQUEST_ID = "request_id";
     private static final String PROCESS_ID = "issuance_process_id";
+    private static final String HAS_PROCESS = "has_process";
     private static final String REJECTED = "Rejected";
     private static final String UNAVAILABLE = "Unavailable";
 
@@ -67,6 +68,20 @@ class OutboxJourneyAuditTrail implements JourneyAuditTrail {
         return journeyFact(tenant, eventType, action, event.journeyId())
                 .detail(STEP, event.step().code())
                 .detail(STATE, event.state().code());
+    }
+
+    /** Only an accepted confirmation says whether the request had its process. */
+    @Override
+    public void append(TenantId tenant, RequestConfirmed event) {
+        AuditFact.Builder fact = journeyFact(tenant, "IssuanceRequestConfirmed", "ConfirmIssuanceRequest",
+                event.journeyId()).detail(REQUEST_ID, event.requestId());
+        outbox.stage(event.journeyId(), switch (event.result()) {
+            case ACCEPTED -> AuditDraft.success(fact.detail(HAS_PROCESS, false).build());
+            case ACCEPTED_WITH_PROCESS -> AuditDraft.success(fact.detail(HAS_PROCESS, true).build());
+            case EMAIL_NOT_VERIFIED -> AuditDraft.denied(fact.build(), "EmailNotVerified");
+            case REQUEST_NOT_AVAILABLE -> AuditDraft.denied(fact.build(), "RequestNotAvailable");
+            case JOURNEY_CLOSED -> AuditDraft.denied(fact.build(), "JourneyClosed");
+        });
     }
 
     @Override

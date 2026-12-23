@@ -19,15 +19,15 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The category {@code issuance_portal} of the audit catalogue 2.5.0, to check what the portal stages against it
+ * The category {@code issuance_portal} of the audit catalogue 2.7.0, to check what the portal stages against it
  * (AC-05): the event type and its action, the vocabulary of results and reasons, and the details each type declares
  * and requires. What the API rejects is lost, so a mistake here is only seen as missing events.
  */
 public final class IssuancePortalCatalogue {
 
-    public static final String VERSION = "2.5.0";
+    public static final String VERSION = "2.7.0";
 
-    private static final String RESOURCE = "catalogue/issuance-portal-2.5.0.yaml";
+    private static final String RESOURCE = "catalogue/issuance-portal-2.7.0.yaml";
     private static final String SUCCESS = "Success";
     private static final String RESULT = "result";
     private static final String REASON = "reason";
@@ -143,6 +143,7 @@ public final class IssuancePortalCatalogue {
         return switch (String.valueOf(declaration.get("type"))) {
             case "string" -> value instanceof String text && !text.isBlank();
             case "integer" -> value instanceof Integer || value instanceof Long;
+            case "boolean" -> value instanceof Boolean;
             case "uuid" -> value instanceof UUID || value instanceof String text && isUuid(text);
             case "enum" -> value instanceof String text && ((List<String>) declaration.get("values")).contains(text);
             default -> throw new IllegalStateException("Type not supported by this check: " + declaration);

@@ -1,4 +1,4 @@
-# Category issuance_portal of the audit catalogue 2.5.0, copied from catalogo-eventos-2.5.0.yaml of
+# Category issuance_portal of the audit catalogue 2.7.0, copied from catalogo-eventos-2.7.0.yaml of
 # eudistack-core-audit. A published version is never edited, so the copy does not drift. The tests check what the
 # adapters stage against it (AC-05).
 producer: issuance-portal
@@ -70,6 +70,19 @@ events:
     details:
       request_id: { type: string, required: true }
       issuance_process_id: { type: uuid, required: true }
+
+  IssuanceRequestConfirmed:
+    when: "The holder confirms the data of a request in an open journey, before any issuance request. Never carries the confirmed data. Since 2.7.0."
+    action: ConfirmIssuanceRequest
+    searchable: [request_id]
+    results: [Success, Denied]
+    reasons:
+      EmailNotVerified: Denied
+      RequestNotAvailable: Denied
+      JourneyClosed: Denied
+    details:
+      request_id: { type: string, required: true, description: Opaque request id. }
+      has_process: { type: boolean, required: "result == Success", description: "true when the request already had an issuance process and the confirmation asks for a new offer." }
 
   IssuanceRequestSaved:
     when: A request is marked saved, by the holder or because the offer can no longer be renewed.
