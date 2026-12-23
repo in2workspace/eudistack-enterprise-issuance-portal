@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class RecordingJourneyAuditTrail implements JourneyAuditTrail {
 
     private final List<Event> events = new CopyOnWriteArrayList<>();
+    private final List<RequestConfirmed> confirmations = new CopyOnWriteArrayList<>();
     private final List<IssuanceRequested> issuanceRequests = new CopyOnWriteArrayList<>();
     private final List<OfferRenewalRequested> offerRenewals = new CopyOnWriteArrayList<>();
     private final List<RequestSaved> savedRequests = new CopyOnWriteArrayList<>();
@@ -18,6 +19,7 @@ public class RecordingJourneyAuditTrail implements JourneyAuditTrail {
     private final List<EmailCodeChecked> emailCodeChecks = new CopyOnWriteArrayList<>();
     private final List<TenantId> emailCodeCheckTenants = new CopyOnWriteArrayList<>();
     private volatile boolean failing;
+    private volatile boolean confirmationsStillWork;
 
     @Override
     public void append(TenantId tenant, Event event) {
@@ -25,6 +27,18 @@ public class RecordingJourneyAuditTrail implements JourneyAuditTrail {
             throw new IllegalStateException("audit unavailable");
         }
         events.add(event);
+    }
+
+    @Override
+    public void append(TenantId tenant, RequestConfirmed event) {
+        if (failing && !confirmationsStillWork) {
+            throw new IllegalStateException("audit unavailable");
+        }
+        confirmations.add(event);
+    }
+
+    public List<RequestConfirmed> confirmations() {
+        return List.copyOf(confirmations);
     }
 
     @Override
@@ -110,6 +124,12 @@ public class RecordingJourneyAuditTrail implements JourneyAuditTrail {
     }
 
     public void failFromNowOn() {
+        failing = true;
+    }
+
+    /** Fails with every event but the holder's confirmation, which has to be recorded for the issuance to go on. */
+    public void failFromNowOnButConfirmations() {
+        confirmationsStillWork = true;
         failing = true;
     }
 }

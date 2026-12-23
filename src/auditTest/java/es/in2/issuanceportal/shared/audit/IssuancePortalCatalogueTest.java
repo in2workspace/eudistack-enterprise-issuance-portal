@@ -91,6 +91,19 @@ class IssuancePortalCatalogueTest {
         }
 
         @Test
+        void violations_booleanDetailAsText_isReported() {
+            // Arrange
+            Map<String, Object> details = Map.of("request_id", "r1", "has_process", "false");
+
+            // Act
+            List<String> violations = IssuancePortalCatalogue.violations("IssuanceRequestConfirmed",
+                    "ConfirmIssuanceRequest", "Success", null, details);
+
+            // Assert
+            assertThat(violations).containsExactly("detail has_process is not a valid boolean");
+        }
+
+        @Test
         void violations_detailOfAnotherType_isReported() {
             // Arrange
             Map<String, Object> details = Map.of("incident_type", "billing");

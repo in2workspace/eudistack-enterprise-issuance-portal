@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -59,6 +61,30 @@ class JdbcJourneyRepositoryIT {
         assertThat(read.createdAt()).isEqualTo(journey.createdAt());
         assertThat(read.completedAt()).isEmpty();
         assertThat(read.endedAt()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("SEC-23 — insert_rowThatBreaksAConstraint_failsWithoutQuotingItsValues")
+    void insert_rowThatBreaksAConstraint_failsWithoutQuotingItsValues() {
+        String holder = Holders.next().value();
+        insertSession(holder);
+
+        assertThatThrownBy(() -> insertSession(holder))
+                .hasStackTraceContaining("journey_session_holder_ref_key")
+                .satisfies(e -> {
+                    StringWriter trace = new StringWriter();
+                    e.printStackTrace(new PrintWriter(trace));
+                    assertThat(trace.toString()).doesNotContain(holder);
+                });
+    }
+
+    /** A new journey with a session of this holder. */
+    private void insertSession(String holder) {
+        Journey journey = Journey.start(UUID.randomUUID(), now(), null);
+        repository.insert(SANDBOX, journey);
+        jdbc.sql("INSERT INTO \"sandbox_issuance_portal\".journey_session (journey_id, holder_ref) "
+                        + "VALUES (:id, :holder)")
+                .param("id", journey.id()).param("holder", holder).update();
     }
 
     @Test

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Contract of the {@link Section#ENTITLEMENT} section: a confirmed entitlement check, with one entry per
@@ -30,13 +31,24 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
                                 Instant checkedAt) {
 
     private static final String RESULT_CONFIRMED = "confirmed";
-    /** The longest id of a request that the journey contract admits (openapi, {@code request_id}). */
+    /** The longest id of a request that the journey keeps ({@code journey_issuance.request_id}). */
     private static final int MAX_ID_LENGTH = 64;
+    /**
+     * The format of the id of a request, the only place that defines it (design.md AD-26; openapi 9,
+     * {@code request_id}). The Authentic source module gives ids of this format and the Journey module takes no other.
+     * At most four digits: neither a phone number nor a DNI without its letter fits.
+     */
+    private static final Pattern REQUEST_ID = Pattern.compile("^r[1-9][0-9]{0,3}$");
 
     public EntitlementRecord {
         email = email == null || email.isBlank() ? null : email;
         requests = requests == null ? List.of() : List.copyOf(requests);
         Objects.requireNonNull(checkedAt, "checked_at");
+    }
+
+    /** Whether the whole value has the format of the id of a request; it says nothing of whether there is one. */
+    public static boolean isRequestId(String value) {
+        return value != null && REQUEST_ID.matcher(value).matches();
     }
 
     public Optional<IdentifierType> identifierTypeIfSearched() {
@@ -131,8 +143,8 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
     /**
      * One request of the holder.
      *
-     * @param id        opaque, assigned by the Authentic source module, stable within the journey and at
-     *                  most 64 characters
+     * @param id        opaque, assigned by the Authentic source module with the format of
+     *                  {@link #isRequestId}, stable within the journey
      * @param sourceRef the source's own reference. Never leaves the service nor reaches a log
      * @param issuedAt  when the attestation of the request was issued; {@code null} if it never was, and for a section
      *                  written before the field existed

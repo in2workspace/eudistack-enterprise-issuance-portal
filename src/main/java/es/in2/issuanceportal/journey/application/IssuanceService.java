@@ -59,11 +59,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the process exists the request keeps its key and its process.
  *
  * <p>The journey's row is locked in two short transactions and never while the Issuer is asked: the first
- * checks the state and keeps the key, the second keeps the process and the offer and, with the first offer of the
- * journey, completes it. No database connection waits for an external system. Two confirmations of the same request
- * at the same time share the key the first one stored (EC-03); the Issuer's idempotency gives both the same process,
- * and the one that finishes second answers with the offer the first stored. The journey stays active after the
- * first offer: the other requests are confirmed in the same journey, with the email verified once.
+ * checks the state, keeps the key and records the holder's confirmation (AD-23), the second keeps the process and the
+ * offer and, with the first offer of the journey, completes it. No database connection waits for an external system.
+ * Two confirmations of the same request at the same time share the key the first one stored (EC-03); the Issuer's
+ * idempotency gives both the same process, and the one that finishes second answers with the offer the first stored.
+ * The journey stays active after the first offer: the other requests are confirmed in the same journey, with the
+ * email verified once.
  *
  * <p>In a tenant with onboarding, the ticket is requested between the Issuer's answer and the second
  * transaction, also outside any transaction, so an offer that cannot be turned into a ticket is never stored
@@ -181,22 +182,90 @@ public class IssuanceService {
     public record SavedState(boolean saved, boolean opened) {
     }
 
+    /** The journey has no verified email: {@code step_not_allowed}, like the rest, but its trace has its own reason. */
+    private static final class EmailNotVerifiedException extends ProblemException {
+
+        EmailNotVerifiedException() {
+            super(ProblemCode.STEP_NOT_ALLOWED);
+        }
+    }
+
     /**
      * The email in the request is the one the holder verified with a code (EUD-358); the data, the request's own.
      *
-     * @param requestId the request the holder confirms, as the journey returns it; a blank one or one of more than
-     *                  64 characters is {@code bad_request}
+     * @param requestId the request the holder confirms, as the journey returns it; one that is missing or does
+     *                  not have its format is {@code bad_request} and leaves no event
      */
     public Offer confirm(TenantId tenant, HolderRef holder, String requestId) {
         requireValid(requestId);
         access.requireActive(tenant, holder);
         UUID journeyId = sessions.journeyOf(tenant, holder)
                 .orElseThrow(() -> new ProblemException(ProblemCode.JOURNEY_CLOSED));
-        Plan plan = Objects.requireNonNull(transactions.execute(status -> prepare(tenant, journeyId, requestId)));
+        Plan plan = accept(tenant, journeyId, requestId);
         // A request that already has its process is not issued again: it follows POST /journey/offers (§3.7 step 2).
         return switch (plan) {
             case Prepared prepared -> issueNew(tenant, journeyId, prepared);
             case Renewal renewal -> renew(tenant, journeyId, renewal);
+        };
+    }
+
+    /**
+     * First transaction: what {@link #prepare} checks and keeps, and the event of the accepted confirmation, together
+     * or not at all. Without its event there is no confirmation (AD-23): if it cannot be staged, or the transaction
+     * fails when it commits, no new key is kept and nothing is asked to any system. A refused confirmation undoes the
+     * transaction, so its event is staged afterwards in one of its own.
+     *
+     * @throws ProblemException {@code service_unavailable} when the confirmation cannot be recorded
+     */
+    private Plan accept(TenantId tenant, UUID journeyId, String requestId) {
+        AtomicBoolean accepted = new AtomicBoolean();
+        try {
+            return Objects.requireNonNull(transactions.execute(status -> {
+                Plan plan = prepare(tenant, journeyId, requestId);
+                accepted.set(true);
+                trail.append(tenant, new JourneyAuditTrail.RequestConfirmed(UUID.randomUUID(), journeyId, requestId,
+                        acceptedAs(plan), clock.instant()));
+                return plan;
+            }));
+        } catch (RuntimeException e) {
+            if (accepted.get()) {
+                throw new ProblemException(ProblemCode.SERVICE_UNAVAILABLE, e);
+            }
+            refusalOf(e).ifPresent(reason -> traceRefusal(tenant, journeyId, requestId, reason));
+            throw e;
+        }
+    }
+
+    /**
+     * Why the confirmation was refused; empty when the service failed before it could decide, such as an incomplete
+     * configuration of the tenant, which is no refusal of the holder's confirmation.
+     */
+    private static Optional<JourneyAuditTrail.ConfirmationOutcome> refusalOf(RuntimeException failure) {
+        return switch (failure) {
+            case EmailNotVerifiedException _ -> Optional.of(JourneyAuditTrail.ConfirmationOutcome.EMAIL_NOT_VERIFIED);
+            case ProblemException refused when refused.problem() == ProblemCode.JOURNEY_CLOSED ->
+                    Optional.of(JourneyAuditTrail.ConfirmationOutcome.JOURNEY_CLOSED);
+            case ProblemException refused when refused.problem() == ProblemCode.STEP_NOT_ALLOWED ->
+                    Optional.of(JourneyAuditTrail.ConfirmationOutcome.REQUEST_NOT_AVAILABLE);
+            default -> Optional.empty();
+        };
+    }
+
+    /** A refusal changes nothing in the journey, so the holder gets it also when its event cannot be staged. */
+    private void traceRefusal(TenantId tenant, UUID journeyId, String requestId,
+                              JourneyAuditTrail.ConfirmationOutcome reason) {
+        try {
+            trail.append(tenant, new JourneyAuditTrail.RequestConfirmed(UUID.randomUUID(), journeyId, requestId,
+                    reason, clock.instant()));
+        } catch (RuntimeException e) {
+            log.error("Could not record the refused confirmation of journey {}", journeyId, e);
+        }
+    }
+
+    private static JourneyAuditTrail.ConfirmationOutcome acceptedAs(Plan plan) {
+        return switch (plan) {
+            case Prepared _ -> JourneyAuditTrail.ConfirmationOutcome.ACCEPTED;
+            case Renewal _ -> JourneyAuditTrail.ConfirmationOutcome.ACCEPTED_WITH_PROCESS;
         };
     }
 
@@ -347,8 +416,12 @@ public class IssuanceService {
         });
     }
 
+    /**
+     * The portal cannot have given an id without the format, so it identifies no request (AD-26). It is refused before
+     * the journey is read, and the value received reaches no event and no log.
+     */
     private static void requireValid(String requestId) {
-        if (requestId == null || requestId.isBlank() || requestId.length() > JourneyIssuance.MAX_REQUEST_ID_LENGTH) {
+        if (!EntitlementRecord.isRequestId(requestId)) {
             throw new ProblemException(ProblemCode.BAD_REQUEST);
         }
     }
@@ -390,19 +463,20 @@ public class IssuanceService {
     }
 
     /**
-     * First transaction: with the journey locked, checks what the request needs, among it the verified email and
-     * that the request is one of the journey that can be issued, and keeps a new idempotency key if the request has
-     * none for that email. Anything that makes it fail leaves the journey as it was.
+     * With the journey locked, checks what the request needs, among it the verified email and that the request is one
+     * of the journey that can be issued, and keeps a new idempotency key if the request has none for that email.
+     * Anything that makes it fail leaves the journey as it was.
      */
     private Plan prepare(TenantId tenant, UUID journeyId, String requestId) {
         Journey journey = lock(tenant, journeyId);
         if (!journey.isActive()) {
             throw new ProblemException(ProblemCode.JOURNEY_CLOSED);
         }
+        // Always the one in the session: a retry after onboarding_unavailable needs no new code (EC-05). Before the
+        // rest: a journey without a confirmed entitlement cannot have it verified, so that is why it is refused.
+        String address = verifiedEmail(tenant, journeyId);
         HolderIdentity identity = identity(tenant, journeyId);
         EntitlementRecord entitlement = entitlement(tenant, journeyId);
-        // Always the one in the session: a retry after onboarding_unavailable needs no new code (EC-05).
-        String address = verifiedEmail(tenant, journeyId);
         ServiceSettings settings = settings(tenant);
         EntitlementRecord.Request confirmed = entitlement.request(requestId)
                 .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
@@ -488,21 +562,21 @@ public class IssuanceService {
      */
     private String verifiedEmail(TenantId tenant, UUID journeyId) {
         String emailSection = sessions.read(tenant, journeyId, Section.EMAIL)
-                .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
+                .orElseThrow(EmailNotVerifiedException::new);
         String verificationSection = sessions.read(tenant, journeyId, Section.EMAIL_VERIFICATION)
-                .orElseThrow(() -> new ProblemException(ProblemCode.STEP_NOT_ALLOWED));
+                .orElseThrow(EmailNotVerifiedException::new);
         try {
             String address = EmailRecord.fromJson(emailSection).address();
             EmailVerificationRecord verification = EmailVerificationRecord.fromJson(verificationSection);
             boolean verified = verification.codeHash() == null && address.equals(verification.pendingEmail());
             if (!verified) {
                 log.info("The email of the journey session is not the verified one: confirmation not allowed");
-                throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+                throw new EmailNotVerifiedException();
             }
             return address;
         } catch (InvalidSectionException e) {
             log.warn("Email of the journey session is invalid at {}", e.field());
-            throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+            throw new EmailNotVerifiedException();
         }
     }
 
@@ -1043,7 +1117,10 @@ public class IssuanceService {
         }
     }
 
-    /** The trail never decides the outcome of a request: a failure is logged and the confirmation goes on. */
+    /**
+     * The trail of the request to the Issuer never decides its outcome: a failure is logged and the confirmation goes
+     * on. Only the confirmation itself needs its event ({@link #accept}).
+     */
     private void trace(TenantId tenant, UUID journeyId, String requestId, JourneyAuditTrail.IssuanceOutcome outcome,
                        UUID processId) {
         try {

@@ -143,7 +143,7 @@ class AuditSwitchedOnIT {
                     jdbc.sql("SELECT payload::text FROM public.audit_outbox").query(String.class).single());
             assertThat(event.get("tenant").asText()).isEqualTo("sandbox");
             assertThat(event.get("source").asText()).isEqualTo("issuance-portal");
-            assertThat(event.get("event_version").asText()).isEqualTo("2.5.0");
+            assertThat(event.get("event_version").asText()).isEqualTo("2.7.0");
             assertThat(event.get("actor").get("kind").asText()).isEqualTo("Holder");
             assertThat(event.get("actor").get("id").asText()).isEqualTo(holder.ref().value());
             assertThat(event.get("actor").fieldNames()).toIterable().containsExactlyInAnyOrder("kind", "id");

@@ -192,6 +192,47 @@ class OutboxJourneyAuditTrailTest {
     }
 
     @Nested
+    @DisplayName("EUD-419 AC-01 to AC-05 — the holder's confirmation of a request")
+    class Confirmation {
+
+        @ParameterizedTest
+        @CsvSource({"ACCEPTED, false", "ACCEPTED_WITH_PROCESS, true"})
+        void append_acceptedConfirmation_stagesOnlyTheRequestAndWhetherItHadAProcess(
+                JourneyAuditTrail.ConfirmationOutcome outcome, boolean hasProcess) {
+            // Arrange
+            var event = new JourneyAuditTrail.RequestConfirmed(UUID.randomUUID(), journeyId, "r1", outcome, NOW);
+
+            // Act
+            trail.append(SANDBOX, event);
+
+            // Assert
+            AuditDraft draft = requestDraft();
+            assertEvent(draft, "IssuanceRequestConfirmed", "ConfirmIssuanceRequest",
+                    Map.of("request_id", "r1", "has_process", hasProcess));
+            assertThat(draft.fact().resource()).isEqualTo("journey:" + journeyId);
+            assertOutcome(draft, AuditResult.SUCCESS, null);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"EMAIL_NOT_VERIFIED, EmailNotVerified", "REQUEST_NOT_AVAILABLE, RequestNotAvailable",
+                "JOURNEY_CLOSED, JourneyClosed"})
+        void append_refusedConfirmation_stagesOnlyTheRequestAndTheReason(
+                JourneyAuditTrail.ConfirmationOutcome outcome, String reason) {
+            // Arrange
+            var event = new JourneyAuditTrail.RequestConfirmed(UUID.randomUUID(), journeyId, "r1", outcome, NOW);
+
+            // Act
+            trail.append(SANDBOX, event);
+
+            // Assert
+            AuditDraft draft = requestDraft();
+            assertEvent(draft, "IssuanceRequestConfirmed", "ConfirmIssuanceRequest", Map.of("request_id", "r1"));
+            assertThat(draft.fact().resource()).isEqualTo("journey:" + journeyId);
+            assertOutcome(draft, AuditResult.DENIED, reason);
+        }
+    }
+
+    @Nested
     @DisplayName("AC-01 — requests to other systems")
     class SystemRequests {
 

@@ -38,6 +38,18 @@ class EntitlementRecordTest {
     }
 
     @Test
+    void isRequestId_formatOfTheContract_isTrue() {
+        assertThat(List.of("r1", "r9", "r10", "r100", "r9999")).allMatch(EntitlementRecord::isRequestId);
+    }
+
+    @Test
+    void isRequestId_anyOtherValue_isFalse() {
+        assertThat(EntitlementRecord.isRequestId(null)).isFalse();
+        assertThat(EntitlementRecord.isRequestId("")).isFalse();
+        assertThat(MalformedRequestIds.all()).noneMatch(EntitlementRecord::isRequestId);
+    }
+
+    @Test
     void fromJson_writtenRecord_readsTheSame() {
         EntitlementRecord entitlement = confirmed();
 

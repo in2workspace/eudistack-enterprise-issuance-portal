@@ -31,8 +31,8 @@ class ConfirmationController {
 
     /**
      * The body is a {@code RequestReference}: a {@code request_id} string. A missing body, a {@code request_id} that is
-     * missing, not a string, blank or of more than 64 characters is {@code bad_request}. Read as a tree so a number is
-     * not taken as its text.
+     * missing, not a string or without its format is {@code bad_request}. Read as a tree so a number is not taken as
+     * its text.
      */
     @PostMapping
     OfferResponse confirm(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal,

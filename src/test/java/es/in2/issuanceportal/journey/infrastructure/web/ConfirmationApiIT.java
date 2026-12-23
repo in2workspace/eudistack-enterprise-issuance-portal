@@ -29,6 +29,7 @@ import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
 import es.in2.issuanceportal.session.api.JourneySessions;
+import es.in2.issuanceportal.session.api.MalformedRequestIds;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.HolderRefs;
@@ -71,6 +72,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -977,10 +981,19 @@ class ConfirmationApiIT {
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.type").value("bad_request"));
         }
+        for (String id : MalformedRequestIds.all()) {
+            mvc.perform(rawConfirmation(holder, MalformedRequestIds.body(id)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.type").value("bad_request"));
+        }
         mvc.perform(post().with(holder.token())).andExpect(status().is4xxClientError());
 
+        assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                .noneMatch(line -> MalformedRequestIds.REVEALING.stream().anyMatch(line::contains));
         assertThat(issuer.api().calls()).isEmpty();
         assertThat(tickets.calls()).isEmpty();
+        // EUD-419 AC-07: there is no request to confirm, so there is no confirmation to record.
+        verify(trail, never()).append(any(), any(JourneyAuditTrail.RequestConfirmed.class));
     }
 
     @Test
@@ -992,7 +1005,7 @@ class ConfirmationApiIT {
                 requestOf("r3", EntitlementRecord.Status.IDENTIFIER_MISMATCH, "3"),
                 requestOf("r4", EntitlementRecord.Status.AVAILABLE, "4"));
 
-        for (String id : List.of("r1", "r2", "r3", "r9", "r".repeat(64))) {
+        for (String id : List.of("r1", "r2", "r3", "r9", "r9999")) {
             mvc.perform(confirmationOf(holder, id))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.type").value("step_not_allowed"));

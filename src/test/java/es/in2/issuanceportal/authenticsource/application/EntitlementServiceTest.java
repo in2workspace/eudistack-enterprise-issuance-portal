@@ -55,6 +55,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -395,6 +396,31 @@ class EntitlementServiceTest {
                 .containsExactly(org.assertj.core.groups.Tuple.tuple("SIM-C", "r3"),
                         org.assertj.core.groups.Tuple.tuple("SIM-B", "r2"),
                         org.assertj.core.groups.Tuple.tuple("SIM-A", "r1"));
+    }
+
+    @Test
+    @DisplayName("AD-26 — check_everyIdItGives_hasTheFormatTheJourneyAdmits")
+    void check_everyIdItGives_hasTheFormatTheJourneyAdmits() {
+        // Arrange: enough requests to reach three digits, and others that the source adds later.
+        HolderRef holder = journeyWithDni("00000001R");
+        adapter.answering(searched -> SourceRequests.of(requests(1, 60)));
+        EntitlementService.Outcome first = service.check(CGCOM, holder);
+        adapter.answering(searched -> SourceRequests.of(requests(31, 110)));
+
+        // Act
+        EntitlementService.Outcome second = service.check(CGCOM, holder);
+
+        // Assert
+        assertThat(first.requests()).hasSize(60).extracting(EntitlementService.CheckedRequest::id)
+                .allMatch(EntitlementRecord::isRequestId).doesNotHaveDuplicates();
+        assertThat(second.requests()).hasSize(80).extracting(EntitlementService.CheckedRequest::id)
+                .allMatch(EntitlementRecord::isRequestId).doesNotHaveDuplicates().contains("r31", "r110");
+    }
+
+    private static SourceRequest[] requests(int from, int to) {
+        return IntStream.rangeClosed(from, to)
+                .mapToObj(number -> request("SIM-" + number, RequestStatus.AVAILABLE, Map.of()))
+                .toArray(SourceRequest[]::new);
     }
 
     @Test
