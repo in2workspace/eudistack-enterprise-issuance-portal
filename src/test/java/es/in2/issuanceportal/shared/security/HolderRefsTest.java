@@ -64,7 +64,8 @@ class HolderRefsTest {
     @Test
     void personRefOf_boundaryMovedOrTokenWithoutSubject_givesAnotherReferenceOrIsUnauthenticated() {
         assertThat(holders.personRefOf(principal("ab", "c"))).isNotEqualTo(holders.personRefOf(principal("a", "bc")));
-        assertThatThrownBy(() -> holders.personRefOf(principal(ISSUER, null))).isInstanceOf(ProblemException.class);
+        var withoutSubject = principal(ISSUER, null);
+        assertThatThrownBy(() -> holders.personRefOf(withoutSubject)).isInstanceOf(ProblemException.class);
     }
 
     @Test

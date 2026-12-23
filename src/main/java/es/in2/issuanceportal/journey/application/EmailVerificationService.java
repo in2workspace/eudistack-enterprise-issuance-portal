@@ -202,13 +202,15 @@ public class EmailVerificationService {
         Checked.Answered answered = (Checked.Answered) checked;
         switch (answered.outcome()) {
             case VERIFIED -> {
-                if (answered.deferred() != null) {
-                    finishVerification(tenant, journeyId, target.orElseThrow(), answered.deferred());
-                }
+                // Nothing to refuse: the caller answers success.
             }
             case INVALID_CODE -> throw new ProblemException(ProblemCode.INVALID_CODE);
             case EXPIRED_CODE -> throw new ProblemException(ProblemCode.EXPIRED_CODE);
             case TOO_MANY_ATTEMPTS -> throw new ProblemException(ProblemCode.TOO_MANY_ATTEMPTS);
+        }
+        // Only a verified code leaves something waiting.
+        if (answered.deferred() != null) {
+            finishVerification(tenant, journeyId, target.orElseThrow(), answered.deferred());
         }
     }
 
