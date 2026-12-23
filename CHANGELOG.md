@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - **EUD-419 — la confirmación del titular deja su propio evento de auditoría**, `IssuanceRequestConfirmed`, antes de pedir la emisión. Lleva el `request_id` y nunca los datos confirmados.
