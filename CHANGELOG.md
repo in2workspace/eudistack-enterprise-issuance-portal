@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **EUD-419 — la confirmación del titular deja su propio evento de auditoría**, `IssuanceRequestConfirmed`, antes de pedir la emisión. Lleva el `request_id` y nunca los datos confirmados.
+  - Aceptada: `Success`, con `has_process` a `true` si la solicitud ya tenía proceso y la confirmación pide una oferta nueva.
+  - Rechazada (409 o 410): `Denied` con el motivo `EmailNotVerified`, `RequestNotAvailable` o `JourneyClosed`. Si ese evento no se puede guardar, queda un error en el log y el titular recibe la misma respuesta.
+  - Sin evento: `request_id` ausente o demasiado largo (400), sin recorrido activo (410) y los fallos del servicio (503).
+
+### Changed
+
+- **EUD-419 — sin evento no hay confirmación**: si el evento de una confirmación aceptada no se puede guardar en la bandeja de salida, `POST /journey/confirmation` responde 503 `service_unavailable`, no se guarda la clave de idempotencia y no se pide nada al Issuer. Con el publicador apagado, la confirmación funciona como antes.
+- **EUD-419 — catálogo de auditoría 2.7.0**: todos los eventos del portal se emiten con esa versión. `PortalIssuanceRequested` no cambia.
+- Despliegue (EUD-419), en este orden: API de auditoría con el catálogo 2.7.0, portal de administración y este servicio. Si este servicio llega antes que la API, esta rechaza todos sus eventos: salen de la bandeja de salida y quedan en `platform` como `AuditEventRejected`, no en la auditoría del tenant. No se reenvían solos. Sin migraciones ni variables nuevas.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
