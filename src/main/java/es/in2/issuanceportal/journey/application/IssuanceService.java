@@ -193,8 +193,8 @@ public class IssuanceService {
     /**
      * The email in the request is the one the holder verified with a code (EUD-358); the data, the request's own.
      *
-     * @param requestId the request the holder confirms, as the journey returns it; a blank one or one of more than
-     *                  64 characters is {@code bad_request}
+     * @param requestId the request the holder confirms, as the journey returns it; one that is missing or does
+     *                  not have its format is {@code bad_request} and leaves no event
      */
     public Offer confirm(TenantId tenant, HolderRef holder, String requestId) {
         requireValid(requestId);
@@ -416,8 +416,12 @@ public class IssuanceService {
         });
     }
 
+    /**
+     * The portal cannot have given an id without the format, so it identifies no request (AD-26). It is refused before
+     * the journey is read, and the value received reaches no event and no log.
+     */
     private static void requireValid(String requestId) {
-        if (requestId == null || requestId.isBlank() || requestId.length() > JourneyIssuance.MAX_REQUEST_ID_LENGTH) {
+        if (!EntitlementRecord.isRequestId(requestId)) {
             throw new ProblemException(ProblemCode.BAD_REQUEST);
         }
     }

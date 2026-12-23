@@ -37,6 +37,7 @@ import es.in2.issuanceportal.session.api.EntitlementRecord;
 import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
+import es.in2.issuanceportal.session.api.MalformedRequestIds;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.session.Holders;
@@ -55,6 +56,8 @@ import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -623,7 +626,7 @@ class IssuanceServiceTest {
         HolderRef unknown = Holders.next();
 
         // Act
-        for (String id : new String[] {null, "", "  ", "r".repeat(65)}) {
+        for (String id : malformedIds()) {
             assertThatThrownBy(() -> service.confirm(CGCOM, open, id)).satisfies(e -> assertProblem(e,
                     ProblemCode.BAD_REQUEST));
         }
@@ -1454,20 +1457,26 @@ class IssuanceServiceTest {
         assertThat(api.calls()).isEmpty();
     }
 
+    private static List<String> malformedIds() {
+        List<String> ids = new ArrayList<>(MalformedRequestIds.all());
+        ids.addAll(Arrays.asList(null, "", "  "));
+        return ids;
+    }
+
     @Test
-    @DisplayName("ES-01 — confirm_blankOrTooLongRequestId_isBadRequestAndNothingIsAsked")
-    void confirm_blankOrTooLongRequestId_isBadRequestAndNothingIsAsked() {
+    @DisplayName("ES-01 — confirm_missingOrMalformedRequestId_isBadRequestAndNothingIsAsked")
+    void confirm_missingOrMalformedRequestId_isBadRequestAndNothingIsAsked() {
         configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
         HolderRef holder = entitledJourney();
 
-        for (String id : new String[] {null, "", "  ", "r".repeat(65)}) {
+        for (String id : malformedIds()) {
             assertThatThrownBy(() -> service.confirm(CGCOM, holder, id)).satisfies(e -> assertProblem(e,
                     ProblemCode.BAD_REQUEST));
         }
 
         assertThat(api.calls()).isEmpty();
-        // 64 characters is within the contract: it is only not a request of the journey.
-        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r".repeat(64))).satisfies(e -> assertProblem(e,
+        // The highest id with the format: it is only not a request of the journey.
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r9999")).satisfies(e -> assertProblem(e,
                 ProblemCode.STEP_NOT_ALLOWED));
     }
 
@@ -1575,11 +1584,11 @@ class IssuanceServiceTest {
     }
 
     @Test
-    @DisplayName("ES-01 — newOffer_blankOrTooLongRequestId_isBadRequest")
-    void newOffer_blankOrTooLongRequestId_isBadRequest() {
+    @DisplayName("ES-01 — newOffer_missingOrMalformedRequestId_isBadRequest")
+    void newOffer_missingOrMalformedRequestId_isBadRequest() {
         HolderRef holder = confirmedOnce();
 
-        for (String id : new String[] {null, "", " ", "r".repeat(65)}) {
+        for (String id : malformedIds()) {
             assertThatThrownBy(() -> service.newOffer(CGCOM, holder, id)).satisfies(e -> assertProblem(e,
                     ProblemCode.BAD_REQUEST));
         }
@@ -1805,12 +1814,14 @@ class IssuanceServiceTest {
     }
 
     @Test
-    @DisplayName("ES-01 — declareSaved_blankOrTooLongRequestId_isBadRequest")
-    void declareSaved_blankOrTooLongRequestId_isBadRequest() {
+    @DisplayName("ES-01 — declareSavedAndCheckSaved_missingOrMalformedRequestId_isBadRequest")
+    void declareSavedAndCheckSaved_missingOrMalformedRequestId_isBadRequest() {
         HolderRef holder = confirmedOnce();
 
-        for (String id : new String[] {null, "", " ", "r".repeat(65)}) {
+        for (String id : malformedIds()) {
             assertThatThrownBy(() -> service.declareSaved(CGCOM, holder, id)).satisfies(e -> assertProblem(e,
+                    ProblemCode.BAD_REQUEST));
+            assertThatThrownBy(() -> service.checkSaved(CGCOM, holder, id)).satisfies(e -> assertProblem(e,
                     ProblemCode.BAD_REQUEST));
         }
     }

@@ -8,6 +8,7 @@ import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
 import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
+import es.in2.issuanceportal.session.api.MalformedRequestIds;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.security.TestHolder;
@@ -497,6 +498,25 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
 
             // Assert
             assertThat(confirmations()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("AC-07, AD-26 — a value that is no request id: neither an event nor a line with it")
+        void confirmation_malformedRequestId_leavesNoEventAndDoesNotLogTheValue() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            logs.events().clear();
+
+            for (String value : MalformedRequestIds.all()) {
+                // Act
+                ResultActions response = mvc.perform(confirmation(holder).content(MalformedRequestIds.body(value)));
+
+                // Assert
+                response.andExpect(status().isBadRequest()).andExpect(jsonPath("$.type").value("bad_request"));
+            }
+            assertThat(confirmations()).isEmpty();
+            assertThat(logs.text()).doesNotContain(MalformedRequestIds.REVEALING);
+            assertThat(logs.events()).noneMatch(line -> line.getLevel() == Level.ERROR);
         }
 
         @Test

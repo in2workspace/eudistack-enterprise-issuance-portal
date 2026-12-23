@@ -3,6 +3,7 @@ package es.in2.issuanceportal.journey.infrastructure.web;
 import es.in2.issuanceportal.session.api.EntitlementRecord;
 import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IdentifierType;
+import es.in2.issuanceportal.session.api.MalformedRequestIds;
 import es.in2.issuanceportal.session.api.PersonalIdentifier;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.security.TestHolder;
@@ -136,7 +137,7 @@ class SavedApiIT extends JourneyRequestsIT {
     void postSaved_requestWithoutOfferDelivered_is409StepNotAllowed() throws Exception {
         TestHolder holder = confirmedJourney();
 
-        for (String id : List.of("r2", "r9", "r".repeat(64))) {
+        for (String id : List.of("r2", "r9", "r9999")) {
             mvc.perform(post(holder, saved(id), null))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.type").value("step_not_allowed"));
@@ -147,13 +148,20 @@ class SavedApiIT extends JourneyRequestsIT {
     }
 
     @Test
-    @DisplayName("ES-01 — postSaved_idOfMoreThanSixtyFourCharacters_is400")
-    void postSaved_idOfMoreThanSixtyFourCharacters_is400() throws Exception {
+    @DisplayName("ES-01 — postSaved_malformedId_is400WithoutTheValueInTheLog")
+    void postSaved_malformedId_is400WithoutTheValueInTheLog() throws Exception {
         TestHolder holder = confirmedJourney();
 
-        mvc.perform(post(holder, saved("r".repeat(65)), null))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.type").value("bad_request"));
+        for (String id : List.of(MalformedRequestIds.JWT, MalformedRequestIds.EMAIL, MalformedRequestIds.DNI, "r0",
+                "r01", "r10000", "r".repeat(64), "r".repeat(65))) {
+            mvc.perform(post(holder, saved(id), null))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.type").value("bad_request"));
+        }
+        // A path with a NUL is refused before it reaches the service.
+        mvc.perform(post(holder, saved(MalformedRequestIds.WITH_NUL), null)).andExpect(status().isBadRequest());
+
+        assertThat(logged()).noneMatch(line -> MalformedRequestIds.REVEALING.stream().anyMatch(line::contains));
     }
 
     @Test
@@ -251,13 +259,20 @@ class SavedApiIT extends JourneyRequestsIT {
     }
 
     @Test
-    @DisplayName("UX 7 — getSaved_idOfMoreThanSixtyFourCharacters_is400")
-    void getSaved_idOfMoreThanSixtyFourCharacters_is400() throws Exception {
+    @DisplayName("UX 7 — getSaved_malformedId_is400WithoutTheValueInTheLog")
+    void getSaved_malformedId_is400WithoutTheValueInTheLog() throws Exception {
         TestHolder holder = confirmedJourney();
 
-        mvc.perform(get(holder, saved("r".repeat(65))))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.type").value("bad_request"));
+        for (String id : List.of(MalformedRequestIds.JWT, MalformedRequestIds.EMAIL, MalformedRequestIds.DNI, "r0",
+                "r01", "r10000", "r".repeat(64), "r".repeat(65))) {
+            mvc.perform(get(holder, saved(id)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.type").value("bad_request"));
+        }
+        // A path with a NUL is refused before it reaches the service.
+        mvc.perform(get(holder, saved(MalformedRequestIds.WITH_NUL))).andExpect(status().isBadRequest());
+
+        assertThat(logged()).noneMatch(line -> MalformedRequestIds.REVEALING.stream().anyMatch(line::contains));
     }
 
     @Test

@@ -7,6 +7,7 @@ import es.in2.issuanceportal.journey.application.port.IssuanceRejectedException;
 import es.in2.issuanceportal.journey.application.port.IssuanceUnavailableException;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
 import es.in2.issuanceportal.session.api.EntitlementRecord;
+import es.in2.issuanceportal.session.api.MalformedRequestIds;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -171,7 +172,7 @@ class OfferApiIT extends JourneyRequestsIT {
         TestHolder holder = confirmedJourney();
         expireAddressOf(holder, "r1");
 
-        for (String id : List.of("r2", "r9", "r".repeat(64))) {
+        for (String id : List.of("r2", "r9", "r9999")) {
             mvc.perform(post(holder, OFFERS, reference(id)))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.type").value("step_not_allowed"));
@@ -192,7 +193,13 @@ class OfferApiIT extends JourneyRequestsIT {
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.type").value("bad_request"));
         }
+        for (String id : MalformedRequestIds.all()) {
+            mvc.perform(post(holder, OFFERS, MalformedRequestIds.body(id)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.type").value("bad_request"));
+        }
 
+        assertThat(logged()).noneMatch(line -> MalformedRequestIds.REVEALING.stream().anyMatch(line::contains));
         assertThat(issuer.api().renewals()).isEmpty();
     }
 

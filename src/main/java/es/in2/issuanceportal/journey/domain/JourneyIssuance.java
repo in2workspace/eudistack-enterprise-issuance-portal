@@ -15,8 +15,8 @@ import java.util.UUID;
 public record JourneyIssuance(UUID journeyId, String requestId, UUID issuanceProcessId, Instant createdAt,
                               Instant savedAt) {
 
-    /** The longest request id the contract admits. */
-    public static final int MAX_REQUEST_ID_LENGTH = 64;
+    /** The longest request id its column admits. Whether a received one is valid is {@code EntitlementRecord}'s. */
+    private static final int MAX_REQUEST_ID_LENGTH = 64;
 
     public JourneyIssuance {
         Objects.requireNonNull(journeyId, "journeyId");

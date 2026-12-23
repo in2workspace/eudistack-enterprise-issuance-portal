@@ -13,11 +13,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **EUD-419 — la confirmación del titular deja su propio evento de auditoría**, `IssuanceRequestConfirmed`, antes de pedir la emisión. Lleva el `request_id` y nunca los datos confirmados.
   - Aceptada: `Success`, con `has_process` a `true` si la solicitud ya tenía proceso y la confirmación pide una oferta nueva.
   - Rechazada, porque el correo no está verificado, la solicitud no está disponible (409 `step_not_allowed`) o el recorrido se ha cerrado (410 `journey_closed`): `Denied` con el motivo `EmailNotVerified`, `RequestNotAvailable` o `JourneyClosed`. Una confirmación ya aceptada conserva su `Success` aunque después falle la emisión. Si el evento del rechazo no se puede guardar, queda un error en el log y el titular recibe la misma respuesta.
-  - Sin evento: `request_id` ausente o demasiado largo (400), sin recorrido activo (410) y los fallos del servicio (503).
+  - Sin evento: `request_id` ausente o sin su formato (400), sin recorrido activo (410) y los fallos del servicio (503).
 
 ### Changed
 
 - **EUD-419 — sin evento no hay confirmación**: si el evento de una confirmación aceptada no se puede guardar en la bandeja de salida, `POST /journey/confirmation` responde 503 `service_unavailable`, no se guarda la clave de idempotencia y no se pide nada al Issuer. Con el publicador apagado, la confirmación funciona como antes.
+- **EUD-419 — `request_id` solo admite el formato que genera el portal**, `^r[1-9][0-9]{0,3}$` (contrato 9, AD-26 de EUD-262), en `POST /journey/confirmation`, `POST /journey/offers` y `GET` y `POST /journey/requests/{request_id}/saved`. Cualquier otro valor responde 400 `bad_request`, sin evento de auditoría y sin escribirlo en el log. Antes se admitía cualquier texto de hasta 64 caracteres, que respondía 409 `step_not_allowed`. La interfaz no cambia: devuelve el `id` que recibió.
 - **EUD-419 — catálogo de auditoría 2.7.0**: todos los eventos del portal se emiten con esa versión. `PortalIssuanceRequested` no cambia.
 - Despliegue (EUD-419), en este orden: API de auditoría con el catálogo 2.7.0, portal de administración y este servicio. Si este servicio llega antes que la API, esta rechaza todos sus eventos: salen de la bandeja de salida y quedan en `platform` como `AuditEventRejected`, no en la auditoría del tenant. No se reenvían solos. Sin migraciones ni variables nuevas.
 
