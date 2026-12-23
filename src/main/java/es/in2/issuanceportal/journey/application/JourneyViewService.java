@@ -87,8 +87,8 @@ public class JourneyViewService {
      * only for an in-offer one whose offer was delivered.
      */
     public record RequestView(String id, RequestStatus status, Optional<String> notAvailableReason,
-                              Optional<String> requestedBy, Optional<Instant> requestedAt, boolean renewal,
-                              Optional<String> displayIdentifier, Optional<String> organization,
+                              Optional<String> requestedBy, Optional<Instant> requestedAt,
+                              Optional<Instant> issuedAt, boolean renewal, Optional<String> displayIdentifier, Optional<String> organization,
                               Optional<Attestation> attestation, Optional<IssuanceService.Offer> offer) {
 
         @Override
@@ -133,7 +133,7 @@ public class JourneyViewService {
                 ? issuance.entry(request.id()).flatMap(entry -> offer(tenant, journeyId, entry))
                 : Optional.empty();
         return new RequestView(request.id(), status, reason, Optional.ofNullable(request.requestedBy()),
-                Optional.ofNullable(request.requestedAt()), request.renewal(),
+                Optional.ofNullable(request.requestedAt()), Optional.ofNullable(request.issuedAt()), request.renewal(),
                 Optional.ofNullable(request.displayIdentifier()), Optional.ofNullable(request.organization()),
                 attestation, offer);
     }

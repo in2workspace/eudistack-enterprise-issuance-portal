@@ -8,6 +8,7 @@ import es.in2.issuanceportal.shared.audit.AuditOutbox;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
@@ -19,6 +20,7 @@ import static es.in2.issuanceportal.shared.audit.AuditOutbox.journeyFact;
  * publisher on. A failure to stage reaches the caller, which decides whether it undoes its change.
  */
 @Component
+@Primary // Never registered along with the no-op trail; said for whoever cannot tell from the conditions.
 @ConditionalOnBooleanProperty("auditoria.publisher.enabled")
 @RequiredArgsConstructor
 class OutboxJourneyAuditTrail implements JourneyAuditTrail {

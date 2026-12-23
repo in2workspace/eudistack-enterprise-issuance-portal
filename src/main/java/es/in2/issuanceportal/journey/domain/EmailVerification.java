@@ -44,6 +44,7 @@ public record EmailVerification(String pendingEmail, String codeHash, Instant co
     public static final int MAX_CHECKS = 10;
     public static final Duration CHECKS_WINDOW = Duration.ofHours(1);
 
+    private static final String SPENT_HASH = "spent";
     private static final int CODE_DIGITS = 6;
     private static final int CODE_BOUND = 1_000_000;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -137,6 +138,15 @@ public record EmailVerification(String pendingEmail, String codeHash, Instant co
             }
         }
         return true;
+    }
+
+    /**
+     * The same verification with no code that serves and not verified: the email stays the pending one, and the holder
+     * needs a new code. A verified one takes a hash that no code has.
+     */
+    public EmailVerification withCodeSpent(Instant now) {
+        return new EmailVerification(pendingEmail, codeHash == null ? SPENT_HASH : codeHash,
+                codeExpiresAt == null ? now : codeExpiresAt, MAX_ATTEMPTS, sends, lastSentAt, voidedCodeHashes, checks);
     }
 
     /** Whether a code is pending: sent, not verified yet. */

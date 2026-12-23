@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * {@code /journey/offers} of the contract (annex/openapi.yaml): a new offer for a request that has its issuance
- * process. The body only says which request; nothing else is read.
+ * process. The body says which request and, optionally, {@code only_if_unopened}; nothing else is read.
  */
 @RestController
 @RequestMapping("/api/v1/journey/offers")
@@ -32,6 +32,6 @@ class OfferController {
     OfferResponse newOffer(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal,
                            @RequestBody(required = false) JsonNode body) {
         return OfferResponse.of(service.newOffer(CurrentTenant.of(request), holders.of(principal),
-                RequestReferences.requestIdOf(body)));
+                RequestReferences.requestIdOf(body), RequestReferences.onlyIfUnopenedOf(body)));
     }
 }

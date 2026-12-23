@@ -38,6 +38,25 @@ class HolderIdentityTest {
     }
 
     @Test
+    void fromJson_writtenIdentityWithPersonRef_readsItAndHidesItInTheTextForm() {
+        HolderIdentity identity = new HolderIdentity("Lucía", "Prueba",
+                new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), null, "A".repeat(64));
+
+        HolderIdentity read = HolderIdentity.fromJson(identity.toJson());
+
+        assertThat(identity.toJson()).contains("\"person_ref\":\"" + "A".repeat(64) + "\"");
+        assertThat(read).isEqualTo(identity);
+        assertThat(read.personRefIfKnown()).contains("A".repeat(64));
+        assertThat(read.toString()).doesNotContain("AAAA");
+    }
+
+    @Test
+    void fromJson_sectionWrittenBeforePersonRef_hasNone() {
+        assertThat(HolderIdentity.fromJson(IDENTITY.toJson()).personRefIfKnown()).isEmpty();
+        assertThat(IDENTITY.toJson()).doesNotContain("person_ref");
+    }
+
+    @Test
     void toJson_withoutEmail_leavesItOut() {
         HolderIdentity identity = new HolderIdentity("Lucía", "Prueba",
                 new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), " ");
@@ -88,7 +107,7 @@ class HolderIdentityTest {
     @Test
     void toString_jsonDocuments_hidePersonalData() {
         HolderIdentity.Document document = new HolderIdentity.Document("Lucía", "Prueba",
-                new HolderIdentity.IdentifierDocument("personal_id", "00000001R"), "lucia@example.org");
+                new HolderIdentity.IdentifierDocument("personal_id", "00000001R"), "lucia@example.org", null);
 
         assertThat(document + " " + document.personalIdentifier())
                 .contains("personal_id")

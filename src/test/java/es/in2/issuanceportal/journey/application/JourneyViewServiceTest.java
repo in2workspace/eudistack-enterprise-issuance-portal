@@ -168,6 +168,25 @@ class JourneyViewServiceTest {
     }
 
     @Test
+    @DisplayName("AC-01 — a request already issued stays available and carries when it was issued")
+    void current_requestAlreadyIssued_isAvailableWithTheIssuedDate() {
+        HolderRef holder = confirmed();
+        EntitlementRecord known = entitlementOf(holder);
+        EntitlementRecord.Request given = known.requests().getFirst();
+        Instant issuedAt = Instant.parse("2026-10-20T10:00:00Z");
+        EntitlementRecord.Request issued = new EntitlementRecord.Request("r1", "SIM-1", given.status(),
+                given.mismatchedFields(), false, null, null, issuedAt, null, null, given.claims(), given.preview());
+        sessions.write(SANDBOX, journeyOf(holder), Section.ENTITLEMENT, new EntitlementRecord(known.identifierType(),
+                known.email(), List.of(issued, withId(given, "r2")), known.checkedAt()).toJson());
+
+        List<JourneyViewService.RequestView> requests = service.current(SANDBOX, holder).requests();
+
+        assertThat(requests.get(0).status()).isEqualTo(JourneyViewService.RequestStatus.AVAILABLE);
+        assertThat(requests.get(0).issuedAt()).contains(issuedAt);
+        assertThat(requests.get(1).issuedAt()).isEmpty();
+    }
+
+    @Test
     @DisplayName("AC-01 — the organization and the display identifier come when the source gives them, and never the source reference")
     void current_requestWithOrganizationAndDisplayIdentifier_carriesThemAndHidesThemInTheTextForm() {
         HolderRef holder = confirmed();

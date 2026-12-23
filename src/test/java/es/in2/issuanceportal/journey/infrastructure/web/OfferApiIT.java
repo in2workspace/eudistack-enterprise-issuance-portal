@@ -94,18 +94,75 @@ class OfferApiIT extends JourneyRequestsIT {
     }
 
     @Test
-    @DisplayName("ES-06 — postOffers_addressStillWorking_is409StepNotAllowedAndTheOfferKeepsServing")
-    void postOffers_addressStillWorking_is409StepNotAllowedAndTheOfferKeepsServing() throws Exception {
+    @DisplayName("UX CGCOM punto 3 — postOffers_addressStillWorking_givesANewOne")
+    void postOffers_addressStillWorking_givesANewOne() throws Exception {
         TestHolder holder = confirmedJourney();
-        String offer = entryOf(holder, "r1").offerUri().orElseThrow();
 
         mvc.perform(post(holder, OFFERS, reference("r1")))
+                .andExpect(status().isOk());
+
+        assertThat(issuer.api().renewals()).hasSize(1);
+    }
+
+    private static String unopened(String id) {
+        return "{\"request_id\":\"" + id + "\",\"only_if_unopened\":true}";
+    }
+
+    @Test
+    @DisplayName("QR opened — postOffers_onlyIfUnopened_nobodyOpenedIt_withdrawsTheTicketAndGivesANewOffer")
+    void postOffers_onlyIfUnopened_nobodyOpenedIt_withdrawsTheTicketAndGivesANewOffer() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+        UUID first = entryOf(holder, "r1").ticketId();
+
+        mvc.perform(post(holder, OFFERS, unopened("r1")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.onboarding_url").exists());
+
+        assertThat(tickets.withdrawCalls()).containsExactly(first);
+        assertThat(issuer.api().renewals()).hasSize(1);
+        assertThat(entryOf(holder, "r1").ticketId()).isNotEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("QR opened — postOffers_onlyIfUnopened_itWasOpened_is409OfferNotRenewedAndTheIssuerIsNotAsked")
+    void postOffers_onlyIfUnopened_itWasOpened_is409OfferNotRenewedAndTheIssuerIsNotAsked() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+        tickets.open(entryOf(holder, "r1").ticketId());
+
+        mvc.perform(post(holder, OFFERS, unopened("r1")))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.type").value("step_not_allowed"));
+                .andExpect(jsonPath("$.type").value("offer_not_renewed"));
 
         assertThat(issuer.api().renewals()).isEmpty();
-        assertThat(entryOf(holder, "r1").offerUri()).contains(offer);
-        mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].offer.credential_offer_uri").value(offer));
+        // The holder asks: today's behaviour.
+        mvc.perform(post(holder, OFFERS, reference("r1"))).andExpect(status().isOk());
+        assertThat(issuer.api().renewals()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("QR opened — postOffers_onlyIfUnopened_tenantWithoutOnboarding_is409OfferNotRenewed")
+    void postOffers_onlyIfUnopened_tenantWithoutOnboarding_is409OfferNotRenewed() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(post(holder, OFFERS, unopened("r1")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.type").value("offer_not_renewed"));
+
+        assertThat(issuer.api().renewals()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("QR opened — postOffers_onlyIfUnopenedNotABoolean_is400")
+    void postOffers_onlyIfUnopenedNotABoolean_is400() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(post(holder, OFFERS, "{\"request_id\":\"r1\",\"only_if_unopened\":\"yes\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.type").value("bad_request"));
+        mvc.perform(post(holder, OFFERS, "{\"request_id\":\"r1\",\"only_if_unopened\":false}"))
+                .andExpect(status().isOk());
     }
 
     @Test

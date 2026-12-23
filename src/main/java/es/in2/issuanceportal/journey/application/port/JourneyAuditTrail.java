@@ -224,7 +224,9 @@ public interface JourneyAuditTrail {
         /** The holder pressed "I have saved it". */
         HOLDER_DECLARED("holder_declared"),
         /** The Issuer said the offer can no longer be renewed. */
-        OFFER_NOT_RENEWABLE("offer_not_renewable");
+        OFFER_NOT_RENEWABLE("offer_not_renewable"),
+        /** The Issuer said the wallet accepted the attestation (UX CGCOM, punto 7). */
+        ISSUER_CONFIRMED("issuer_confirmed");
 
         private final String code;
 
