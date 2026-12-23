@@ -235,10 +235,25 @@ class OnboardingTicketsIT {
         emailCheckAnswers(aResponse().withStatus(401));
         assertThat(failureOf(() -> client().emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
                 .isEqualTo(Reason.NOT_AUTHORIZED);
-        assertThat(tokens.invalidations()).containsExactly(SANDBOX);
+        // A wallet without this route for system tokens answers 401 to a good token: it is not thrown away.
+        assertThat(tokens.invalidations()).isEmpty();
         assertThat(logs.list).isNotEmpty();
         assertThat(logs.list.stream().map(OnboardingTicketsIT::describe).collect(Collectors.joining("\n")))
                 .doesNotContain(EMAIL, PERSON_REF, "token-", "Bearer");
+    }
+
+    @Test
+    @DisplayName("C3 — after ten failures the email-check circuit opens and the service is not called")
+    void emailAvailable_repeatedFailures_openItsCircuit() {
+        emailCheckAnswers(aResponse().withStatus(503));
+        OnboardingTickets client = client();
+
+        for (int call = 0; call < 12; call++) {
+            assertThat(failureOf(() -> client.emailAvailable(SANDBOX, url(), EMAIL, PERSON_REF)).reason())
+                    .isEqualTo(Reason.UNAVAILABLE);
+        }
+
+        assertThat(walletUnitService.findAll(postRequestedFor(urlEqualTo(EMAIL_CHECK_PATH)))).hasSize(10);
     }
 
     @ParameterizedTest

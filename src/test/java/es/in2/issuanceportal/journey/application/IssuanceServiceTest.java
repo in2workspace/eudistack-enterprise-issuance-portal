@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class IssuanceServiceTest {
@@ -1456,8 +1457,8 @@ class IssuanceServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    @DisplayName("C3 — newOffer_ticketWithdrawnAndEmailOfAnotherPerson_endsTheVerificationAndDropsTheEntry")
-    void newOffer_ticketWithdrawnAndEmailOfAnotherPerson_endsTheVerificationAndDropsTheEntry(boolean onlyIfUnopened) {
+    @DisplayName("C3 — newOffer_emailOfAnotherPersonInACompletedJourney_keepsTheVerifiedEmail")
+    void newOffer_emailOfAnotherPersonInACompletedJourney_keepsTheVerifiedEmail(boolean onlyIfUnopened) {
         HolderRef holder = confirmedWithOnboarding();
         UUID first = entryOf(holder).ticketId();
         tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
@@ -1466,10 +1467,10 @@ class IssuanceServiceTest {
                 ProblemCode.EMAIL_OF_ANOTHER_PERSON));
 
         assertThat(tickets.withdrawCalls()).containsExactly(first);
-        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isEmpty();
-        // Without the entry the holder can ask for a code to another email; the process stays, to renew its offer.
-        assertThat(IssuanceRecord.fromJson(sessions.read(CGCOM, journeyOf(holder), Section.ISSUANCE).orElseThrow())
-                .entry("r1")).isEmpty();
+        // A completed journey cannot send another code: it keeps the email, and only the voided offer is dropped.
+        assertThat(stored(holder).state()).isEqualTo(JourneyState.COMPLETED);
+        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isPresent();
+        assertThat(entryOf(holder).credentialOfferUri()).isNull();
         assertThat(processOf(journeyOf(holder))).isPresent();
     }
 
@@ -1634,6 +1635,8 @@ class IssuanceServiceTest {
         AtomicBoolean nested = new AtomicBoolean();
         api.beforeRenewal(() -> {
             if (nested.compareAndSet(false, true)) {
+                // The first call holds the ticket too long: the second one is let through.
+                clock.advance(Duration.ofMinutes(2));
                 service.newOffer(CGCOM, holder, "r1");
                 winner.set(entryOf(holder).ticketId());
                 // So that the ticket of the slower call is the last one.
@@ -1646,6 +1649,45 @@ class IssuanceServiceTest {
 
         assertThat(entryOf(holder).ticketId()).isEqualTo(winner.get()).isNotEqualTo(tickets.lastTicketId());
         assertThat(tickets.withdrawCalls()).contains(tickets.lastTicketId()).doesNotContain(winner.get());
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_whileAnotherWithdraws_isRefusedAndAFailedWithdrawalKeepsTheTicket")
+    void newOffer_whileAnotherWithdraws_isRefusedAndAFailedWithdrawalKeepsTheTicket() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        AtomicReference<Throwable> second = new AtomicReference<>();
+        AtomicReference<IssuanceService.SavedState> poll = new AtomicReference<>();
+        tickets.beforeWithdrawal(() -> {
+            second.set(catchThrowable(() -> service.newOffer(CGCOM, holder, "r1")));
+            poll.set(service.checkSaved(CGCOM, holder, "r1"));
+        });
+        tickets.breakWithdrawalWith(new IllegalStateException("no answer"));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+
+        assertProblem(second.get(), ProblemCode.STEP_NOT_ALLOWED);
+        assertThat(poll.get()).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(api.renewals()).isEmpty();
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_completingFails_withdrawsTheNewTicket")
+    void newOffer_completingFails_withdrawsTheNewTicket() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+        tickets.recover();
+        trail.failFromNowOn();
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(ProblemException.class);
+
+        assertThat(tickets.withdrawCalls()).containsExactly(tickets.lastTicketId());
     }
 
     @Test

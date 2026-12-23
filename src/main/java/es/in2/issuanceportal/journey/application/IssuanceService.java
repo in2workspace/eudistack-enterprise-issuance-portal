@@ -76,6 +76,8 @@ public class IssuanceService {
 
     static final String DELIVERY = "ui";
     static final String GRANT_TYPE = "authorization_code";
+    /** Longer than a withdrawal and the calls that follow it; only a renewal that never ended holds it this long. */
+    private static final Duration WITHDRAWAL_HOLD = Duration.ofMinutes(1);
     /** How long before its offer the onboarding ticket expires (AC-11). */
     static final Duration TICKET_MARGIN = Duration.ofSeconds(60);
     /** How long the answer of a saved check is reused: less than the 4 s the QR waits between two of them. */
@@ -153,8 +155,8 @@ public class IssuanceService {
             implements Plan {
 
         /** A renewal that asks for the new offer only after it tries to withdraw the ticket of the previous one. */
-        Renewal withdrawing(IssuanceRecord.Entry entry) {
-            return new Renewal(requestId, processId, email, onboarding, entry, entry.withoutTicket(), personRef);
+        Renewal withdrawing(IssuanceRecord.Entry entry, IssuanceRecord.Entry marked) {
+            return new Renewal(requestId, processId, email, onboarding, entry, marked, personRef);
         }
 
         /**
@@ -256,8 +258,8 @@ public class IssuanceService {
     }
 
     /**
-     * With the journey locked, takes the ticket to withdraw out of the request's entry, so no saved check reads the
-     * portal's own withdrawal as the holder opening it. With {@code onlyIfUnopened} there must be one that was not
+     * With the journey locked, marks the request's entry as having its ticket withdrawn, so no saved check reads the
+     * portal's own withdrawal as the holder opening it and no other renewal starts meanwhile. With {@code onlyIfUnopened} there must be one that was not
      * seen opened: a tenant without onboarding tickets has no signal of it, and an offer kept before the ticket id was
      * has none to withdraw, so nothing may be renewed.
      */
@@ -271,9 +273,10 @@ public class IssuanceService {
         if (entry.isEmpty()) {
             return plan;
         }
-        sessions.write(tenant, journeyId, Section.ISSUANCE,
-                section.with(plan.requestId(), entry.get().withoutTicket()).toJson());
-        return plan.withdrawing(entry.get());
+        IssuanceRecord.Entry replaced = entry.get().withTicketWithdrawingUntil(null);
+        IssuanceRecord.Entry marked = replaced.withTicketWithdrawingUntil(clock.instant().plus(WITHDRAWAL_HOLD));
+        sessions.write(tenant, journeyId, Section.ISSUANCE, section.with(plan.requestId(), marked).toJson());
+        return plan.withdrawing(replaced, marked);
     }
 
     /**
@@ -329,7 +332,7 @@ public class IssuanceService {
         }
     }
 
-    /** With the journey locked, writes the entry only if it is still the one whose ticket was set aside. */
+    /** With the journey locked, writes the entry only if it is still the one marked for this withdrawal. */
     private void replaceEntrySetAside(TenantId tenant, UUID journeyId, Renewal plan, IssuanceRecord.Entry next) {
         transactions.executeWithoutResult(status -> {
             Journey journey = lock(tenant, journeyId);
@@ -338,7 +341,7 @@ public class IssuanceService {
             }
             IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
             section.entry(plan.requestId())
-                    .filter(plan.replaced().withoutTicket()::equals)
+                    .filter(plan.expected()::equals)
                     .ifPresent(entry -> sessions.write(tenant, journeyId, Section.ISSUANCE,
                             section.with(plan.requestId(), next).toJson()));
         });
@@ -460,6 +463,10 @@ public class IssuanceService {
         }
         Optional<IssuanceRecord.Entry> entry = readIssuance(tenant, journeyId)
                 .flatMap(section -> section.entry(requestId));
+        // Another renewal is withdrawing the ticket, which may still come back: renewing now would lose it.
+        if (entry.isPresent() && entry.get().isTicketBeingWithdrawn(clock.instant())) {
+            throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
+        }
         if (!evenIfAddressWorks && entry.isPresent() && entry.get().offerUri().isPresent()
                 && clock.instant().isBefore(deliveredAddressExpiry(entry.get()))) {
             throw new ProblemException(ProblemCode.STEP_NOT_ALLOWED);
@@ -551,13 +558,13 @@ public class IssuanceService {
      * The holder must write another email: the verification ends as not verified and the verified email is dropped.
      * The request's key is dropped too, because a journey with a key cannot send a code (EC-12); the process at the
      * Issuer stays, so the next confirmation renews its offer instead of issuing again. A failure is logged: the
-     * holder gets the conflict anyway.
+     * holder gets the conflict anyway. A completed journey cannot send another code, so its session is left as it is.
      */
     private void undoEmailVerification(TenantId tenant, UUID journeyId, String requestId) {
         try {
             transactions.executeWithoutResult(status -> {
                 Journey journey = lock(tenant, journeyId);
-                if (!journey.isActive()) {
+                if (!journey.isInProgress()) {
                     return;
                 }
                 sessions.read(tenant, journeyId, Section.EMAIL_VERIFICATION).ifPresent(section -> {
@@ -587,7 +594,7 @@ public class IssuanceService {
         try {
             offer = Objects.requireNonNull(transactions.execute(status ->
                     finishRenewal(tenant, journeyId, plan, renewed, ticketNeeded, ticket)));
-        } catch (ProblemException e) {
+        } catch (RuntimeException e) {
             discard(tenant, journeyId, plan, ticket);
             throw e;
         }
@@ -827,6 +834,10 @@ public class IssuanceService {
             if (entry.get().ticketOpened()) {
                 return true;
             }
+            // The portal itself may be making the ticket disappear.
+            if (entry.get().isTicketBeingWithdrawn(clock.instant())) {
+                return false;
+            }
             UUID ticketId = entry.get().ticketId();
             Instant expiresAt = entry.get().onboardingExpiresAt();
             Onboarding onboarding = configs.current(tenant).settings().onboarding();
@@ -836,7 +847,7 @@ public class IssuanceService {
             }
             OnboardingTickets.Status seen = tickets.status(tenant, onboarding.walletUnitServiceUrl(), ticketId);
             // GONE alone says nothing after the expiry: the ticket may simply have expired.
-            // Nor when the entry no longer has the ticket: the portal itself may be withdrawing it.
+            // Nor when a renewal started meanwhile: the portal itself may be withdrawing it.
             if (seen == OnboardingTickets.Status.OPENED) {
                 rememberOpened(tenant, journeyId, requestId, ticketId);
                 return true;
@@ -866,7 +877,8 @@ public class IssuanceService {
                 }
                 IssuanceRecord section = readIssuance(tenant, journeyId).orElseGet(IssuanceRecord::empty);
                 Optional<IssuanceRecord.Entry> current = section.entry(requestId)
-                        .filter(entry -> ticketId.equals(entry.ticketId()));
+                        .filter(entry -> ticketId.equals(entry.ticketId())
+                                && !entry.isTicketBeingWithdrawn(clock.instant()));
                 current.ifPresent(entry -> sessions.write(tenant, journeyId, Section.ISSUANCE,
                         section.with(requestId, entry.opened()).toJson()));
                 return current.isPresent();

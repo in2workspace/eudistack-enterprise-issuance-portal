@@ -97,12 +97,23 @@ public record IssuanceRecord(Map<String, Entry> requests) {
      * @param ticketId           the id of the onboarding ticket at the Wallet Unit Service (not a secret); {@code null}
      *                           with no ticket, and in a section written before it was kept
      * @param ticketOpened       whether the holder was seen to open the ticket; stays {@code true} until a new offer
+     * @param ticketWithdrawingUntil while a renewal is withdrawing the ticket, until when no other renewal may start;
+     *                           {@code null} otherwise. A limit, so a renewal that never ended does not hold it
      */
     public record Entry(UUID idempotencyKey, String email, String credentialOfferUri, Instant offerExpiresAt,
-                        String onboardingUrl, Instant onboardingExpiresAt, UUID ticketId, boolean ticketOpened) {
+                        String onboardingUrl, Instant onboardingExpiresAt, UUID ticketId, boolean ticketOpened,
+                        Instant ticketWithdrawingUntil) {
 
         public Entry {
             Objects.requireNonNull(idempotencyKey, "idempotency_key");
+        }
+
+        /** An entry whose ticket nobody is withdrawing. */
+        @SuppressWarnings("java:S107") // Mirrors the persisted entry one to one.
+        public Entry(UUID idempotencyKey, String email, String credentialOfferUri, Instant offerExpiresAt,
+                     String onboardingUrl, Instant onboardingExpiresAt, UUID ticketId, boolean ticketOpened) {
+            this(idempotencyKey, email, credentialOfferUri, offerExpiresAt, onboardingUrl, onboardingExpiresAt,
+                    ticketId, ticketOpened, null);
         }
 
         /** An entry with an offer and no ticket id: what the section kept before the ticket id was added. */
@@ -115,13 +126,18 @@ public record IssuanceRecord(Map<String, Entry> requests) {
         /** The same entry, remembering that its ticket was opened. */
         public Entry opened() {
             return new Entry(idempotencyKey, email, credentialOfferUri, offerExpiresAt, onboardingUrl,
-                    onboardingExpiresAt, ticketId, true);
+                    onboardingExpiresAt, ticketId, true, ticketWithdrawingUntil);
         }
 
-        /** The same entry, without the id of its ticket: nothing is asked about it any more. */
-        public Entry withoutTicket() {
+        /** The same entry with its ticket being withdrawn until then, or no longer with {@code null}. */
+        public Entry withTicketWithdrawingUntil(Instant until) {
             return new Entry(idempotencyKey, email, credentialOfferUri, offerExpiresAt, onboardingUrl,
-                    onboardingExpiresAt, null, ticketOpened);
+                    onboardingExpiresAt, ticketId, ticketOpened, until);
+        }
+
+        /** Whether a renewal is withdrawing the ticket: nothing is asked about it and nothing else renews. */
+        public boolean isTicketBeingWithdrawn(Instant now) {
+            return ticketWithdrawingUntil != null && now.isBefore(ticketWithdrawingUntil);
         }
 
         /** An entry with the key and its email only, before the issuance service has answered. */
@@ -144,7 +160,7 @@ public record IssuanceRecord(Map<String, Entry> requests) {
 
         private EntryDocument toDocument() {
             return new EntryDocument(idempotencyKey, email, credentialOfferUri, offerExpiresAt, onboardingUrl,
-                    onboardingExpiresAt, ticketId, ticketOpened ? Boolean.TRUE : null);
+                    onboardingExpiresAt, ticketId, ticketOpened ? Boolean.TRUE : null, ticketWithdrawingUntil);
         }
 
         private static Entry fromDocument(EntryDocument document, String path) {
@@ -157,7 +173,8 @@ public record IssuanceRecord(Map<String, Entry> requests) {
                     path + "onboarding_url", path + "onboarding_expires_at");
             return new Entry(document.idempotencyKey(), document.email(), document.credentialOfferUri(),
                     document.offerExpiresAt(), document.onboardingUrl(), document.onboardingExpiresAt(),
-                    document.ticketId(), Boolean.TRUE.equals(document.ticketOpened()));
+                    document.ticketId(), Boolean.TRUE.equals(document.ticketOpened()),
+                    document.ticketWithdrawingUntil());
         }
 
         /** A value and its expiry come together: one without the other is not an entry this module writes. */
@@ -203,7 +220,8 @@ public record IssuanceRecord(Map<String, Entry> requests) {
                          @JsonProperty("onboarding_url") String onboardingUrl,
                          @JsonProperty("onboarding_expires_at") Instant onboardingExpiresAt,
                          @JsonProperty("ticket_id") UUID ticketId,
-                         @JsonProperty("ticket_opened") Boolean ticketOpened) {
+                         @JsonProperty("ticket_opened") Boolean ticketOpened,
+                         @JsonProperty("ticket_withdrawing_until") Instant ticketWithdrawingUntil) {
 
         @Override
         public String toString() {

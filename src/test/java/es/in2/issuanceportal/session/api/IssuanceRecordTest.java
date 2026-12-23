@@ -70,8 +70,20 @@ class IssuanceRecordTest {
         assertThat(twoRequests().toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret", KEY.toString())
                 .contains("r1", "r2");
         assertThat(complete().toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret").contains(KEY.toString());
-        assertThat(new IssuanceRecord.EntryDocument(KEY, EMAIL, OFFER, OFFER_EXPIRY, ONBOARDING, ONBOARDING_EXPIRY, null, null)
+        assertThat(new IssuanceRecord.EntryDocument(KEY, EMAIL, OFFER, OFFER_EXPIRY, ONBOARDING, ONBOARDING_EXPIRY, null, null, null)
                 .toString()).doesNotContain(OFFER, ONBOARDING, EMAIL, "secret");
+    }
+
+    @Test
+    void ticketWithdrawingUntil_survivesTheSectionAndHoldsOnlyUntilThen() {
+        IssuanceRecord marked = IssuanceRecord.empty().with("r1", complete().withTicketWithdrawingUntil(OFFER_EXPIRY));
+
+        IssuanceRecord.Entry read = IssuanceRecord.fromJson(marked.toJson()).entry("r1").orElseThrow();
+
+        assertThat(marked.toJson()).contains("\"ticket_withdrawing_until\":\"2026-11-05T10:05:00Z\"");
+        assertThat(read.isTicketBeingWithdrawn(OFFER_EXPIRY.minusSeconds(1))).isTrue();
+        assertThat(read.isTicketBeingWithdrawn(OFFER_EXPIRY)).isFalse();
+        assertThat(complete().isTicketBeingWithdrawn(OFFER_EXPIRY)).isFalse();
     }
 
     @Test

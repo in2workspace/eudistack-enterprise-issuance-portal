@@ -57,6 +57,7 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     private boolean emailAvailable = true;
     private final List<EmailCheck> emailChecks = new ArrayList<>();
     private RuntimeException withdrawError;
+    private Runnable beforeWithdrawal;
     private boolean askedInTransaction;
 
     public InMemoryOnboardingTickets(Clock clock) {
@@ -81,7 +82,13 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
         emailAvailable = true;
         emailChecks.clear();
         withdrawError = null;
+        beforeWithdrawal = null;
         askedInTransaction = false;
+    }
+
+    /** Runs the action once, inside the next {@link #withdraw} and before it answers. */
+    public synchronized void beforeWithdrawal(Runnable action) {
+        this.beforeWithdrawal = action;
     }
 
     /** From now on, {@link #request} answers again. */
@@ -181,6 +188,11 @@ public final class InMemoryOnboardingTickets implements OnboardingTickets {
     public synchronized Withdrawal withdraw(TenantId tenant, String walletUnitServiceUrl, UUID ticketId) {
         askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         withdrawCalls.add(ticketId);
+        Runnable action = beforeWithdrawal;
+        beforeWithdrawal = null;
+        if (action != null) {
+            action.run();
+        }
         if (withdrawError != null) {
             throw withdrawError;
         }

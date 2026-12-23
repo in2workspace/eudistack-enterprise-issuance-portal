@@ -135,7 +135,13 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
     @Override
     public boolean emailAvailable(TenantId tenant, String walletUnitServiceUrl, String email, String personRef) {
         SystemToken token = tokenFor(tenant);
-        Answer answer = send(tenant, () -> http.post()
+        return guarded("email-check", tenant,
+                () -> checkEmail(tenant, token, walletUnitServiceUrl, email, personRef));
+    }
+
+    private boolean checkEmail(TenantId tenant, SystemToken token, String walletUnitServiceUrl, String email,
+                               String personRef) {
+        Answer answer = send(tenant, () -> quickHttp.post()
                 .uri(stripTrailingSlash(walletUnitServiceUrl) + PATH + "/email-check")
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.APPLICATION_JSON)
@@ -146,6 +152,11 @@ final class RestClientOnboardingTickets implements OnboardingTickets {
         if (answer.status.value() == 404) {
             log.warn("The Wallet Unit Service of tenant {} does not have the email check", tenant);
             throw new OnboardingTicketException(Reason.NOT_SUPPORTED);
+        }
+        // A service that does not open this route to system tokens answers 401 to a good one: the token is kept.
+        if (answer.status.value() == 401) {
+            log.warn("The Wallet Unit Service of tenant {} answered 401 to the email check", tenant);
+            throw new OnboardingTicketException(Reason.NOT_AUTHORIZED);
         }
         failIfNotSuccessful(tenant, answer);
         Boolean available = answer.emailCheck == null ? null : answer.emailCheck.available;
