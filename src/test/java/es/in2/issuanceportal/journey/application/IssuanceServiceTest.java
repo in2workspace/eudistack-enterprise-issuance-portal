@@ -101,13 +101,15 @@ class IssuanceServiceTest {
     }
 
     private Issue issuer = api::issue;
-    /** What happens between the check that the journey is active and its lock; nothing unless a test says so. */
+    /** What happens between the check that the journey is active and the read of its session; nothing by default. */
+    private Runnable beforeTheSessionIsRead = () -> { };
+    /** What happens between that read and the lock of the journey; nothing by default. */
     private Runnable beforeTheLock = () -> { };
     private final JourneyAccess access = new JourneyAccess() {
         @Override
         public void requireActive(TenantId tenant, HolderRef holder) {
             journey.requireActive(tenant, holder);
-            beforeTheLock.run();
+            beforeTheSessionIsRead.run();
         }
 
         @Override
@@ -140,6 +142,7 @@ class IssuanceServiceTest {
     private final class TrackedTransactions implements TransactionOperations {
         @Override
         public <T> T execute(TransactionCallback<T> action) {
+            beforeTheLock.run();
             inTransaction.set(true);
             try {
                 T result = action.doInTransaction(new SimpleTransactionStatus());
@@ -311,21 +314,43 @@ class IssuanceServiceTest {
         assertThat(api.calls()).isEmpty();
     }
 
-    @Test
-    @DisplayName("EUD-419 EC-06 — confirm_issuerRejects_keepsTheAcceptedConfirmation")
-    void confirm_issuerRejects_keepsTheAcceptedConfirmation() {
+    /** The ways an issuance fails once the confirmation is accepted, with what the holder gets and what is traced. */
+    private enum FailedIssuance {
+        REJECTED(ProblemCode.ISSUANCE_REJECTED, JourneyAuditTrail.IssuanceOutcome.REJECTED),
+        NO_ANSWER(ProblemCode.ISSUANCE_UNAVAILABLE, JourneyAuditTrail.IssuanceOutcome.UNAVAILABLE),
+        NO_TICKET(ProblemCode.ONBOARDING_UNAVAILABLE, JourneyAuditTrail.IssuanceOutcome.ONBOARDING_FAILED);
+
+        private final ProblemCode answer;
+        private final JourneyAuditTrail.IssuanceOutcome traced;
+
+        FailedIssuance(ProblemCode answer, JourneyAuditTrail.IssuanceOutcome traced) {
+            this.answer = answer;
+            this.traced = traced;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(FailedIssuance.class)
+    @DisplayName("EUD-419 EC-06 — confirm_issuanceFails_keepsTheAcceptedConfirmation")
+    void confirm_issuanceFails_keepsTheAcceptedConfirmation(FailedIssuance failure) {
         // Arrange
-        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        withOnboarding();
         HolderRef holder = entitledJourney();
-        api.failWith(new IssuanceRejectedException(IssuanceRejectedException.Reason.values()[0]));
+        switch (failure) {
+            case REJECTED ->
+                    api.failWith(new IssuanceRejectedException(IssuanceRejectedException.Reason.values()[0]));
+            case NO_ANSWER ->
+                    api.failWith(new IssuanceUnavailableException(IssuanceUnavailableException.Reason.values()[0]));
+            case NO_TICKET -> tickets.failWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        }
 
         // Act & Assert
         assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
-                ProblemCode.ISSUANCE_REJECTED));
+                failure.answer));
         assertThat(trail.confirmations()).extracting(JourneyAuditTrail.RequestConfirmed::result)
                 .containsExactly(JourneyAuditTrail.ConfirmationOutcome.ACCEPTED);
         assertThat(trail.issuanceRequests()).extracting(JourneyAuditTrail.IssuanceRequested::result)
-                .containsExactly(JourneyAuditTrail.IssuanceOutcome.REJECTED);
+                .containsExactly(failure.traced);
     }
 
     @Test
@@ -477,19 +502,84 @@ class IssuanceServiceTest {
                 JourneyAuditTrail.ConfirmationOutcome.REQUEST_NOT_AVAILABLE);
     }
 
-    @Test
-    @DisplayName("EUD-419 EC-03 — confirm_journeyClosedBeforeItsLock_recordsJourneyClosed")
-    void confirm_journeyClosedBeforeItsLock_recordsJourneyClosed() {
-        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
-        HolderRef holder = entitledJourney();
-        beforeTheLock = () -> {
-            Journey closed = stored(holder);
-            closed.withdraw(WithdrawalReason.CANCELLED, clock.instant());
-            journeys.update(CGCOM, closed, JourneyState.IN_PROGRESS);
+    /** The ways a journey stops being active while its holder confirms. */
+    private enum Closing { EXPIRED, WITHDRAWN, ENDED }
+
+    /** Closes the journey as {@link JourneyService} does: its state, and its session with it. */
+    private void close(UUID journeyId, Closing how) {
+        Journey closed = journeys.findById(CGCOM, journeyId).orElseThrow();
+        JourneyState readInState = closed.state();
+        switch (how) {
+            case EXPIRED -> closed.withdraw(WithdrawalReason.EXPIRED, clock.instant());
+            case WITHDRAWN -> closed.withdraw(WithdrawalReason.CANCELLED, clock.instant());
+            case ENDED -> closed.end(clock.instant());
+        }
+        assertThat(journeys.update(CGCOM, closed, readInState)).isTrue();
+        sessions.close(CGCOM, journeyId);
+    }
+
+    private static Runnable once(Runnable action) {
+        AtomicBoolean done = new AtomicBoolean();
+        return () -> {
+            if (done.compareAndSet(false, true)) {
+                action.run();
+            }
         };
+    }
+
+    /** An active journey that can be closed that way: only a completed one can end. */
+    private HolderRef journeyToClose(Closing how) {
+        HolderRef holder = entitledJourney();
+        if (how == Closing.ENDED) {
+            service.confirm(CGCOM, holder, "r1");
+        }
+        return holder;
+    }
+
+    @ParameterizedTest
+    @EnumSource(Closing.class)
+    @DisplayName("EUD-419 EC-03 — confirm_journeyClosedBeforeItsLock_recordsJourneyClosed")
+    void confirm_journeyClosedBeforeItsLock_recordsJourneyClosed(Closing how) {
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = journeyToClose(how);
+        UUID journeyId = journeyOf(holder);
+        beforeTheLock = once(() -> close(journeyId, how));
 
         assertRefused(holder, "r1", ProblemCode.JOURNEY_CLOSED,
                 JourneyAuditTrail.ConfirmationOutcome.JOURNEY_CLOSED);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Closing.class)
+    @DisplayName("EUD-419 EC-04 — confirm_journeyClosedBeforeItsSessionIsRead_recordsNothing")
+    void confirm_journeyClosedBeforeItsSessionIsRead_recordsNothing(Closing how) {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = journeyToClose(how);
+        UUID journeyId = journeyOf(holder);
+        int recorded = trail.confirmations().size();
+        beforeTheSessionIsRead = once(() -> close(journeyId, how));
+
+        // Act & Assert: without its session there is no journey to give the event to.
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.JOURNEY_CLOSED));
+        assertThat(trail.confirmations()).hasSize(recorded);
+    }
+
+    @Test
+    @DisplayName("EUD-419 ES-01 — confirm_closedJourneyNotRecorded_answersJourneyClosed")
+    void confirm_closedJourneyNotRecorded_answersJourneyClosed() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        UUID journeyId = journeyOf(holder);
+        beforeTheLock = once(() -> close(journeyId, Closing.WITHDRAWN));
+        trail.failFromNowOn();
+
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.JOURNEY_CLOSED));
+        assertThat(trail.confirmations()).isEmpty();
     }
 
     @Test

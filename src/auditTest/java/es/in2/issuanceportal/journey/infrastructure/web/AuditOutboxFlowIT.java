@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
+import es.in2.issuanceportal.session.api.HolderIdentity;
 import es.in2.issuanceportal.session.api.IssuanceRecord;
 import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
@@ -24,6 +25,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -370,7 +372,8 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
             ResultActions response = mvc.perform(confirmation(holder));
 
             // Assert
-            response.andExpect(status().isOk());
+            response.andExpect(status().isOk()).andExpect(jsonPath("$.credential_offer_uri").value(OFFER));
+            assertThat(requestsTo(ISSUANCES_PATH + "/" + process + "/credential-offer")).hasSize(1);
             assertThat(processOf(holder)).isEqualTo(process);
             assertThat(outbox()).extracting(Staged::type, Staged::result).containsExactly(
                     tuple("IssuanceRequestConfirmed", "Success"), tuple("OfferRenewalRequested", "Success"));
@@ -391,6 +394,7 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
 
             // Assert
             assertRefusedWithoutATrace(holder, response);
+            assertNoPersonalDataInTheLog(holder);
         }
 
         @Test
@@ -499,21 +503,31 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
         @DisplayName("ES-01 — the refusal cannot be queued")
         void confirmation_outboxRejectsTheRefusal_answersTheRefusalAndLogsTheFailure() throws Exception {
             // Arrange
-            TestHolder holder = entitled(TestHolder.of(SANDBOX, holderRefs));
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            Map<String, Object> before = rowOf(holder);
             reject("IssuanceRequestConfirmed");
+            logs.events().clear();
 
             // Act
-            ResultActions response = mvc.perform(confirmation(holder));
+            ResultActions response = mvc.perform(confirmation(holder, "r9"));
 
             // Assert
             response.andExpect(status().isConflict()).andExpect(jsonPath("$.type").value("step_not_allowed"));
             assertThat(confirmations()).isEmpty();
-            assertThat(rowOf(holder)).containsEntry("state", "in_progress")
-                    .containsEntry("step", "entitlement_confirmed");
+            assertThat(rowOf(holder)).isEqualTo(before);
             assertThat(logs.events()).filteredOn(line -> line.getLevel() == Level.ERROR)
                     .extracting(line -> line.getFormattedMessage())
                     .containsExactly("Could not record the refused confirmation of journey " + journeyOf(holder));
-            assertThat(logs.text()).doesNotContain(EMAIL, TOKEN_EMAIL, holder.subject());
+            assertNoPersonalDataInTheLog(holder);
+        }
+
+        /** The session holds the identity and the verified email: none of it, nor the holder, reaches a line. */
+        private void assertNoPersonalDataInTheLog(TestHolder holder) {
+            HolderIdentity identity = HolderIdentity.fromJson(
+                    sessions.read(SANDBOX, journeyOf(holder), Section.IDENTITY).orElseThrow());
+            assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.EMAIL).orElseThrow()).contains(EMAIL);
+            assertThat(logs.text()).doesNotContain(EMAIL, TOKEN_EMAIL, holder.subject(), holder.ref().value(),
+                    identity.givenName(), identity.familyName(), identity.personalIdentifier().value());
         }
 
         private void assertDenied(TestHolder holder, ResultActions response, String requestId, String reason)

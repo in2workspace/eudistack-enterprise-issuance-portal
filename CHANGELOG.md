@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **EUD-419 — la confirmación del titular deja su propio evento de auditoría**, `IssuanceRequestConfirmed`, antes de pedir la emisión. Lleva el `request_id` y nunca los datos confirmados.
   - Aceptada: `Success`, con `has_process` a `true` si la solicitud ya tenía proceso y la confirmación pide una oferta nueva.
-  - Rechazada (409 o 410): `Denied` con el motivo `EmailNotVerified`, `RequestNotAvailable` o `JourneyClosed`. Si ese evento no se puede guardar, queda un error en el log y el titular recibe la misma respuesta.
+  - Rechazada, porque el correo no está verificado, la solicitud no está disponible (409 `step_not_allowed`) o el recorrido se ha cerrado (410 `journey_closed`): `Denied` con el motivo `EmailNotVerified`, `RequestNotAvailable` o `JourneyClosed`. Una confirmación ya aceptada conserva su `Success` aunque después falle la emisión. Si el evento del rechazo no se puede guardar, queda un error en el log y el titular recibe la misma respuesta.
   - Sin evento: `request_id` ausente o demasiado largo (400), sin recorrido activo (410) y los fallos del servicio (503).
 
 ### Changed
