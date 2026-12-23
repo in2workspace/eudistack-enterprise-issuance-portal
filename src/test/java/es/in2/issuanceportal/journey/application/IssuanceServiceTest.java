@@ -90,6 +90,7 @@ class IssuanceServiceTest {
     private final InMemoryIssuanceApi api = new InMemoryIssuanceApi(clock);
     private final Map<TenantId, PortalConfig> configs = new HashMap<>();
     private final AtomicBoolean inTransaction = new AtomicBoolean();
+    private final AtomicBoolean commitFails = new AtomicBoolean();
     private final AtomicBoolean askedInsideTransaction = new AtomicBoolean();
     private final AtomicBoolean ticketAskedInsideTransaction = new AtomicBoolean();
     private final InMemoryOnboardingTickets tickets = new InMemoryOnboardingTickets(clock);
@@ -126,7 +127,11 @@ class IssuanceServiceTest {
         public <T> T execute(TransactionCallback<T> action) {
             inTransaction.set(true);
             try {
-                return action.doInTransaction(new SimpleTransactionStatus());
+                T result = action.doInTransaction(new SimpleTransactionStatus());
+                if (commitFails.get()) {
+                    throw new IllegalStateException("the commit fails");
+                }
+                return result;
             } finally {
                 inTransaction.set(false);
             }
@@ -199,12 +204,137 @@ class IssuanceServiceTest {
         assertThat(trail.events().getLast().step()).isEqualTo(JourneyStep.OFFER_OBTAINED);
     }
 
+    // --- EUD-419: the holder's confirmation leaves its own event, and without it there is no confirmation ---
+
     @Test
-    void confirm_auditTrailFails_failsTheConfirmation() {
+    @DisplayName("EUD-419 AC-01 — confirm_availableRequest_recordsTheConfirmationBeforeAskingTheIssuer")
+    void confirm_availableRequest_recordsTheConfirmationBeforeAskingTheIssuer() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        AtomicReference<List<JourneyAuditTrail.RequestConfirmed>> recordedWhenAsked = new AtomicReference<>();
+        issuer = (tenant, key, request) -> {
+            recordedWhenAsked.set(trail.confirmations());
+            return api.issue(tenant, key, request);
+        };
+
+        // Act
+        service.confirm(CGCOM, holder, "r1");
+
+        // Assert
+        assertThat(recordedWhenAsked.get()).singleElement().satisfies(event -> {
+            assertThat(event.result()).isEqualTo(JourneyAuditTrail.ConfirmationOutcome.ACCEPTED);
+            assertThat(event.journeyId()).isEqualTo(journeyOf(holder));
+            assertThat(event.requestId()).isEqualTo("r1");
+            assertThat(event.occurredAt()).isEqualTo(clock.instant());
+        });
+        assertThat(trail.confirmations()).hasSize(1);
+        assertThat(trail.issuanceRequests()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("EUD-419 AC-05 — confirm_requestWhoseAddressExpired_recordsAConfirmationWithProcessAndNoIssuanceRequest")
+    void confirm_requestWhoseAddressExpired_recordsAConfirmationWithProcessAndNoIssuanceRequest() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        service.confirm(CGCOM, holder, "r1");
+        clock.advance(Duration.ofMinutes(11));
+
+        // Act
+        service.confirm(CGCOM, holder, "r1");
+
+        // Assert
+        assertThat(trail.confirmations()).extracting(JourneyAuditTrail.RequestConfirmed::result).containsExactly(
+                JourneyAuditTrail.ConfirmationOutcome.ACCEPTED,
+                JourneyAuditTrail.ConfirmationOutcome.ACCEPTED_WITH_PROCESS);
+        assertThat(trail.issuanceRequests()).hasSize(1);
+        assertThat(trail.offerRenewals()).hasSize(1);
+        assertThat(api.renewals()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("EUD-419 AC-06 — confirm_confirmationNotRecorded_isServiceUnavailableAndTheIssuerIsNotAsked")
+    void confirm_confirmationNotRecorded_isServiceUnavailableAndTheIssuerIsNotAsked() {
         // Arrange
         configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
         HolderRef holder = entitledJourney();
         trail.failFromNowOn();
+
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.SERVICE_UNAVAILABLE));
+        assertThat(api.calls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("EUD-419 AC-06 — confirm_confirmationOfARequestWithProcessNotRecorded_asksForNoOffer")
+    void confirm_confirmationOfARequestWithProcessNotRecorded_asksForNoOffer() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        issuances.insert(CGCOM, new JourneyIssuance(journeyOf(holder), "r1", UUID.randomUUID(), clock.instant(), null));
+        trail.failFromNowOn();
+
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.SERVICE_UNAVAILABLE));
+        assertThat(api.renewals()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("EUD-419 ES-02 — confirm_commitFailsAfterRecording_isServiceUnavailableAndTheIssuerIsNotAsked")
+    void confirm_commitFailsAfterRecording_isServiceUnavailableAndTheIssuerIsNotAsked() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        commitFails.set(true);
+
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.SERVICE_UNAVAILABLE));
+        assertThat(api.calls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("EUD-419 EC-06 — confirm_issuerRejects_keepsTheAcceptedConfirmation")
+    void confirm_issuerRejects_keepsTheAcceptedConfirmation() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        api.failWith(new IssuanceRejectedException(IssuanceRejectedException.Reason.values()[0]));
+
+        // Act & Assert
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ISSUANCE_REJECTED));
+        assertThat(trail.confirmations()).extracting(JourneyAuditTrail.RequestConfirmed::result)
+                .containsExactly(JourneyAuditTrail.ConfirmationOutcome.ACCEPTED);
+        assertThat(trail.issuanceRequests()).extracting(JourneyAuditTrail.IssuanceRequested::result)
+                .containsExactly(JourneyAuditTrail.IssuanceOutcome.REJECTED);
+    }
+
+    @Test
+    void newOffer_addressExpired_recordsNoConfirmation() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        service.confirm(CGCOM, holder, "r1");
+        clock.advance(Duration.ofMinutes(11));
+
+        // Act
+        service.newOffer(CGCOM, holder, "r1");
+
+        // Assert
+        assertThat(trail.confirmations()).hasSize(1);
+        assertThat(trail.offerRenewals()).hasSize(1);
+    }
+
+    @Test
+    void confirm_completionNotRecorded_failsTheConfirmation() {
+        // Arrange
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        HolderRef holder = entitledJourney();
+        trail.failFromNowOnButConfirmations();
 
         // Act & Assert
         assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).isInstanceOf(IllegalStateException.class);
@@ -743,7 +873,7 @@ class IssuanceServiceTest {
         withOnboarding();
         HolderRef holder = entitledJourney();
         tickets.failWith(OnboardingTicketException.Reason.REJECTED);
-        trail.failFromNowOn();
+        trail.failFromNowOnButConfirmations();
 
         assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
                 ProblemCode.ONBOARDING_UNAVAILABLE));

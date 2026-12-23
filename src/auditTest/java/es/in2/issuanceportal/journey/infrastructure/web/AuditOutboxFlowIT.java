@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import es.in2.issuanceportal.TestcontainersConfiguration;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
+import es.in2.issuanceportal.session.api.IssuanceRecord;
+import es.in2.issuanceportal.session.api.Section;
 import es.in2.issuanceportal.shared.audit.IssuancePortalCatalogue;
 import es.in2.issuanceportal.shared.security.TestHolder;
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +35,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -102,6 +105,7 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
                     tuple("EmailVerificationCodeChecked", "Denied", "InvalidCode"),
                     tuple("JourneyStepReached", "Success", null),
                     tuple("EmailVerificationCodeChecked", "Success", null),
+                    tuple("IssuanceRequestConfirmed", "Success", null),
                     tuple("JourneyCompleted", "Success", null),
                     tuple("PortalIssuanceRequested", "Success", null),
                     tuple("IssuanceRequestSaved", "Success", null),
@@ -316,6 +320,128 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
             assertThat(requestsTo(ISSUANCES_PATH)).hasSize(2);
             assertThat(outbox()).filteredOn(event -> event.type().equals("PortalIssuanceRequested")).hasSize(1);
             assertThat(outbox()).filteredOn(event -> event.type().equals("JourneyCompleted")).hasSize(1);
+            // EUD-419 EC-05: each call of the holder is a confirmation.
+            assertThat(confirmations()).hasSize(2).allSatisfy(event -> {
+                assertThat(event.result()).isEqualTo("Success");
+                assertThat(event.payload().at("/details/has_process").asBoolean(true)).isFalse();
+            });
+        }
+    }
+
+    @Nested
+    @DisplayName("EUD-419 — the holder's confirmation")
+    class Confirmation {
+
+        @Test
+        @DisplayName("AC-01, AC-02 — an accepted confirmation")
+        void confirmation_availableRequest_leavesOnlyTheRequestBeforeTheIssuanceRequest() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            response.andExpect(status().isOk());
+            assertThat(confirmations()).singleElement().satisfies(event -> {
+                assertThat(event.result()).isEqualTo("Success");
+                assertThat(event.payload().get("action").asText()).isEqualTo("ConfirmIssuanceRequest");
+                assertThat(event.payload().get("resource").asText()).isEqualTo("journey:" + journeyOf(holder));
+                assertThat(event.actorKind()).isEqualTo("Holder");
+                assertThat(event.actorId()).isEqualTo(holder.ref().value());
+                assertThat(event.payload().get("details"))
+                        .isEqualTo(json("{\"request_id\": \"r1\", \"has_process\": false}"));
+            });
+            assertThat(outbox()).extracting(Staged::type)
+                    .containsSubsequence("IssuanceRequestConfirmed", "PortalIssuanceRequested");
+        }
+
+        @Test
+        @DisplayName("AC-05 — a request with its process and its address expired")
+        void confirmation_requestWhoseAddressExpired_leavesAConfirmationWithProcess() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            mvc.perform(confirmation(holder)).andExpect(status().isOk());
+            UUID process = processOf(holder);
+            expireTheOfferOf(holder);
+            jdbc.sql("DELETE FROM public.audit_outbox").update();
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            response.andExpect(status().isOk());
+            assertThat(processOf(holder)).isEqualTo(process);
+            assertThat(outbox()).extracting(Staged::type, Staged::result).containsExactly(
+                    tuple("IssuanceRequestConfirmed", "Success"), tuple("OfferRenewalRequested", "Success"));
+            assertThat(confirmations().getFirst().payload().get("details"))
+                    .isEqualTo(json("{\"request_id\": \"r1\", \"has_process\": true}"));
+            assertThat(requestsTo(ISSUANCES_PATH)).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("AC-06 — the event cannot be queued")
+        void confirmation_outboxRejectsTheConfirmation_isUnavailableAndNothingIsKeptNorAsked() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            reject("IssuanceRequestConfirmed");
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            assertRefusedWithoutATrace(holder, response);
+        }
+
+        @Test
+        @DisplayName("ES-02 — the transaction fails at commit with the event queued")
+        void confirmation_outboxFailsAtCommit_isUnavailableAndNothingIsKeptNorAsked() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            rejectAtCommit("IssuanceRequestConfirmed");
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            assertRefusedWithoutATrace(holder, response);
+        }
+
+        @Test
+        @DisplayName("AC-06 — the holder can confirm once the outbox works again")
+        void confirmation_afterTheOutboxRecovers_givesTheOffer() throws Exception {
+            // Arrange
+            TestHolder holder = verified(TestHolder.of(SANDBOX, holderRefs));
+            reject("IssuanceRequestConfirmed");
+            mvc.perform(confirmation(holder)).andExpect(status().isServiceUnavailable());
+            restoreOutbox();
+
+            // Act
+            ResultActions response = mvc.perform(confirmation(holder));
+
+            // Assert
+            response.andExpect(status().isOk());
+            assertThat(confirmations()).hasSize(1);
+        }
+
+        private void assertRefusedWithoutATrace(TestHolder holder, ResultActions response) throws Exception {
+            response.andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.type").value("service_unavailable"));
+            assertThat(requestsTo(ISSUANCES_PATH)).isEmpty();
+            assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.ISSUANCE)).isEmpty();
+            assertThat(rowOf(holder)).containsEntry("state", "in_progress").containsEntry("step", "email_verified");
+            assertThat(processOf(holder)).isNull();
+            assertThat(outbox()).extracting(Staged::type)
+                    .doesNotContain("IssuanceRequestConfirmed", "PortalIssuanceRequested");
+        }
+
+        private void expireTheOfferOf(TestHolder holder) {
+            IssuanceRecord section = IssuanceRecord.fromJson(
+                    sessions.read(SANDBOX, journeyOf(holder), Section.ISSUANCE).orElseThrow());
+            IssuanceRecord.Entry entry = section.entry("r1").orElseThrow();
+            sessions.write(SANDBOX, journeyOf(holder), Section.ISSUANCE, section.with("r1",
+                    new IssuanceRecord.Entry(entry.idempotencyKey(), entry.email(), entry.credentialOfferUri(),
+                            clock.instant().minusSeconds(1), null, null)).toJson());
         }
     }
 
@@ -436,6 +562,10 @@ class AuditOutboxFlowIT extends JourneyFlowITSupport {
                 .list();
         staged.forEach(event -> IssuancePortalCatalogue.assertConforms(event.payload()));
         return staged;
+    }
+
+    private List<Staged> confirmations() {
+        return outbox().stream().filter(event -> event.type().equals("IssuanceRequestConfirmed")).toList();
     }
 
     private static JsonNode json(String payload) {

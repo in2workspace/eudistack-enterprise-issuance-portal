@@ -56,8 +56,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * the process exists the request keeps its key and its process.
  *
  * <p>The journey's row is locked in two short transactions and never while the Issuer is asked: the first
- * checks the state and keeps the key, the second keeps the process and the offer and, with the first offer of the
- * journey, completes it. No database connection waits for an external system. Two confirmations of the same request
+ * checks the state, keeps the key and records the holder's confirmation (AD-23), the second keeps the process and the
+ * offer and, with the first offer of the journey, completes it. No database connection waits for an external system. Two confirmations of the same request
  * at the same time share the key the first one stored (EC-03); the Issuer's idempotency gives both the same process,
  * and the one that finishes second answers with the offer the first stored. The journey stays active after the
  * first offer: the other requests are confirmed in the same journey, with the email verified once.
@@ -145,11 +145,43 @@ public class IssuanceService {
         access.requireActive(tenant, holder);
         UUID journeyId = sessions.journeyOf(tenant, holder)
                 .orElseThrow(() -> new ProblemException(ProblemCode.JOURNEY_CLOSED));
-        Plan plan = Objects.requireNonNull(transactions.execute(status -> prepare(tenant, journeyId, requestId)));
+        Plan plan = accept(tenant, journeyId, requestId);
         // A request that already has its process is not issued again: it follows POST /journey/offers (§3.7 step 2).
         return switch (plan) {
             case Prepared prepared -> issueNew(tenant, journeyId, prepared);
             case Renewal renewal -> renew(tenant, journeyId, renewal);
+        };
+    }
+
+    /**
+     * First transaction: what {@link #prepare} checks and keeps, and the event of the accepted confirmation, together
+     * or not at all. Without its event there is no confirmation (AD-23): if it cannot be staged, or the transaction
+     * fails when it commits, no new key is kept and nothing is asked to any system.
+     *
+     * @throws ProblemException {@code service_unavailable} when the confirmation cannot be recorded
+     */
+    private Plan accept(TenantId tenant, UUID journeyId, String requestId) {
+        AtomicBoolean accepted = new AtomicBoolean();
+        try {
+            return Objects.requireNonNull(transactions.execute(status -> {
+                Plan plan = prepare(tenant, journeyId, requestId);
+                accepted.set(true);
+                trail.append(tenant, new JourneyAuditTrail.RequestConfirmed(UUID.randomUUID(), journeyId, requestId,
+                        acceptedAs(plan), clock.instant()));
+                return plan;
+            }));
+        } catch (RuntimeException e) {
+            if (!accepted.get()) {
+                throw e;
+            }
+            throw new ProblemException(ProblemCode.SERVICE_UNAVAILABLE, e);
+        }
+    }
+
+    private static JourneyAuditTrail.ConfirmationOutcome acceptedAs(Plan plan) {
+        return switch (plan) {
+            case Prepared _ -> JourneyAuditTrail.ConfirmationOutcome.ACCEPTED;
+            case Renewal _ -> JourneyAuditTrail.ConfirmationOutcome.ACCEPTED_WITH_PROCESS;
         };
     }
 
@@ -207,9 +239,8 @@ public class IssuanceService {
     }
 
     /**
-     * First transaction: with the journey locked, checks what the request needs, among it the verified email and
-     * that the request is one of the journey that can be issued, and keeps a new idempotency key if the request has
-     * none for that email. Anything that makes it fail leaves the journey as it was.
+     * With the journey locked, checks what the request needs, among it the verified email and that the request is one
+     * of the journey that can be issued, and keeps a new idempotency key if the request has none for that email. Anything that makes it fail leaves the journey as it was.
      */
     private Plan prepare(TenantId tenant, UUID journeyId, String requestId) {
         Journey journey = lock(tenant, journeyId);
@@ -645,7 +676,10 @@ public class IssuanceService {
         }
     }
 
-    /** The trail never decides the outcome of a request: a failure is logged and the confirmation goes on. */
+    /**
+     * The trail of the request to the Issuer never decides its outcome: a failure is logged and the confirmation goes
+     * on. Only the confirmation itself needs its event ({@link #accept}).
+     */
     private void trace(TenantId tenant, UUID journeyId, String requestId, JourneyAuditTrail.IssuanceOutcome outcome,
                        UUID processId) {
         try {
