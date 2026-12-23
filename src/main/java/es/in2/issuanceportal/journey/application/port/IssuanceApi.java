@@ -3,6 +3,7 @@ package es.in2.issuanceportal.journey.application.port;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenUnavailableException;
 import es.in2.issuanceportal.shared.tenant.TenantId;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -33,4 +34,15 @@ public interface IssuanceApi {
      * @throws SystemTokenUnavailableException when the tenant has no system token
      */
     IssuanceResult renewOffer(TenantId tenant, UUID processId);
+
+    /**
+     * The life-cycle status of a process ({@code life_cycle_status} of {@code GET /api/v1/issuances/{id}}, such as
+     * {@code DRAFT}, {@code ISSUED} or {@code VALID}), with the system token of the tenant. One attempt, no retries:
+     * it is asked repeatedly while the holder waits on the QR (UX CGCOM, punto 7).
+     *
+     * @return the status, or empty when the Issuer does not answer or does not give it
+     */
+    default Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+        return Optional.empty();
+    }
 }

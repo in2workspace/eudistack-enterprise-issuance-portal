@@ -1,5 +1,15 @@
 package es.in2.issuanceportal.journey.application;
 
+import es.in2.issuanceportal.journey.InMemoryOnboardingTickets;
+import es.in2.issuanceportal.journey.domain.config.ServiceSettings;
+import es.in2.issuanceportal.journey.domain.config.Onboarding;
+import es.in2.issuanceportal.journey.application.port.OnboardingTickets;
+import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
+import es.in2.issuanceportal.journey.application.port.OnboardingTicket;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.junit.jupiter.params.provider.EnumSource;
+import java.util.concurrent.atomic.AtomicBoolean;
 import es.in2.issuanceportal.MutableClock;
 import es.in2.issuanceportal.journey.InMemoryJourneyRepository;
 import es.in2.issuanceportal.journey.RecordingEmailCodeMailer;
@@ -109,9 +119,46 @@ class EmailVerificationServiceTest {
     private final ClientLimit clientLimit = new ClientLimit();
     private final CheckLimit checkLimit = new CheckLimit();
     private final Map<TenantId, PortalConfig> configs = new HashMap<>();
+    private final AtomicBoolean inTransaction = new AtomicBoolean();
+    private final InMemoryOnboardingTickets tickets = new InMemoryOnboardingTickets(clock);
+    private final AtomicBoolean emailCheckedInTransaction = new AtomicBoolean();
+    private final OnboardingTickets trackedTickets = new OnboardingTickets() {
+        @Override
+        public OnboardingTicket request(TenantId tenant, String url, String email, String offer, Duration expiresIn,
+                                        String personRef) {
+            return tickets.request(tenant, url, email, offer, expiresIn, personRef);
+        }
+
+        @Override
+        public boolean emailAvailable(TenantId tenant, String url, String email, String personRef) {
+            emailCheckedInTransaction.compareAndSet(false, inTransaction.get());
+            return tickets.emailAvailable(tenant, url, email, personRef);
+        }
+
+        @Override
+        public Status status(TenantId tenant, String url, UUID ticketId) {
+            return tickets.status(tenant, url, ticketId);
+        }
+
+        @Override
+        public Withdrawal withdraw(TenantId tenant, String url, UUID ticketId) {
+            return tickets.withdraw(tenant, url, ticketId);
+        }
+    };
+    private final TransactionOperations tracked = new TransactionOperations() {
+        @Override
+        public <T> T execute(TransactionCallback<T> action) {
+            inTransaction.set(true);
+            try {
+                return action.doInTransaction(new SimpleTransactionStatus());
+            } finally {
+                inTransaction.set(false);
+            }
+        }
+    };
     private final EmailVerificationService service = new EmailVerificationService(journey, journeys, sessions,
             new PortalConfigService(tenant -> Optional.ofNullable(configs.get(tenant))), mailer, clientLimit, checkLimit, trail,
-            TransactionOperations.withoutTransaction(), clock);
+            tracked, clock, trackedTickets);
 
     // --- AC-01, EC-01, EC-07 ---
 
@@ -582,6 +629,118 @@ class EmailVerificationServiceTest {
                 .containsExactly(JourneyAuditTrail.EmailCodeCheck.VERIFIED);
         assertThat(trail.events().getLast().kind()).isEqualTo(JourneyAuditTrail.Kind.STEP_REACHED);
         assertThat(trail.events().getLast().step()).isEqualTo(JourneyStep.EMAIL_VERIFIED);
+    }
+
+    // --- C3: the email of another person ---
+
+    private static final String WALLET_UNIT_SERVICE = "https://cgcom.wallet.test/business-wallet/api/v1";
+    private static final String PERSON_REF = "0123456789abcdef0123456789abcdef";
+
+    private void withOnboarding() {
+        configs.put(CGCOM, new PortalConfig(Map.of(), new LegalLinks(null, null, null, null),
+                new Support(null, null, null, null), "https://cgcom.test/wallet",
+                new ServiceSettings("doctorid.sd.1", Map.of(), new Onboarding(true, WALLET_UNIT_SERVICE), null,
+                        null)));
+    }
+
+    private HolderRef journeyWithPersonRef() {
+        HolderRef holder = entitledJourney();
+        sessions.write(CGCOM, journeyOf(holder), Section.IDENTITY, new HolderIdentity("Elena", "Ruiz Prieto",
+                new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), null, PERSON_REF).toJson());
+        return holder;
+    }
+
+    private boolean emailVerified(HolderRef holder) {
+        return EmailVerificationService.fromRecord(stored(holder)).isVerified()
+                && sessions.read(CGCOM, journeyOf(holder), Section.EMAIL).isPresent();
+    }
+
+    @Test
+    @DisplayName("C3 — check_rightCodeWithPersonRefInATenantWithOnboarding_asksTheWalletOutsideATransactionAndVerifies")
+    void check_rightCodeWithPersonRefInATenantWithOnboarding_asksTheWalletOutsideATransactionAndVerifies() {
+        withOnboarding();
+        HolderRef holder = journeyWithPersonRef();
+        String code = sendCode(holder);
+
+        service.check(CGCOM, holder, code, CLIENT);
+
+        assertThat(tickets.emailChecks()).singleElement().satisfies(call -> {
+            assertThat(call.tenant()).isEqualTo(CGCOM);
+            assertThat(call.walletUnitServiceUrl()).isEqualTo(WALLET_UNIT_SERVICE);
+            assertThat(call.email()).isEqualTo(EMAIL);
+            assertThat(call.personRef()).isEqualTo(PERSON_REF);
+        });
+        assertThat(emailCheckedInTransaction).isFalse();
+        assertThat(emailVerified(holder)).isTrue();
+        assertThat(journeys.findById(CGCOM, journeyId(holder)).orElseThrow().step())
+                .isEqualTo(JourneyStep.EMAIL_VERIFIED);
+    }
+
+    @Test
+    @DisplayName("C3 — check_emailOfAnotherPerson_isConflictTheEmailIsNotVerifiedAndTheCodeIsUsedUp")
+    void check_emailOfAnotherPerson_isConflictTheEmailIsNotVerifiedAndTheCodeIsUsedUp() {
+        withOnboarding();
+        HolderRef holder = journeyWithPersonRef();
+        String code = sendCode(holder);
+        tickets.answerEmailAvailable(false);
+
+        assertProblem(() -> service.check(CGCOM, holder, code, CLIENT), ProblemCode.EMAIL_OF_ANOTHER_PERSON);
+
+        assertThat(emailVerified(holder)).isFalse();
+        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isEmpty();
+        assertThat(journeys.findById(CGCOM, journeyId(holder)).orElseThrow().step())
+                .isNotEqualTo(JourneyStep.EMAIL_VERIFIED);
+        assertProblem(() -> service.check(CGCOM, holder, code, CLIENT), ProblemCode.TOO_MANY_ATTEMPTS);
+        // The holder can write another email.
+        clock.advance(Duration.ofSeconds(181));
+        tickets.answerEmailAvailable(true);
+        String other = sendCode(holder);
+        service.check(CGCOM, holder, other, CLIENT);
+        assertThat(emailVerified(holder)).isTrue();
+    }
+
+    @Test
+    @DisplayName("C3 — check_wrongCode_neverAsksTheWallet")
+    void check_wrongCode_neverAsksTheWallet() {
+        withOnboarding();
+        HolderRef holder = journeyWithPersonRef();
+        String code = sendCode(holder);
+
+        assertProblem(() -> service.check(CGCOM, holder, wrongCodeFor(code), CLIENT), ProblemCode.INVALID_CODE);
+
+        assertThat(tickets.emailChecks()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("C3 — check_loginWithoutPersonRefOrTenantWithoutOnboarding_neverAsksTheWallet")
+    void check_loginWithoutPersonRefOrTenantWithoutOnboarding_neverAsksTheWallet() {
+        withOnboarding();
+        HolderRef withoutRef = entitledJourney();
+        service.check(CGCOM, withoutRef, sendCode(withoutRef), CLIENT);
+        configs.put(CGCOM, config(Map.of()));
+        HolderRef withoutOnboarding = journeyWithPersonRef();
+        service.check(CGCOM, withoutOnboarding, sendCode(withoutOnboarding), CLIENT);
+
+        assertThat(tickets.emailChecks()).isEmpty();
+        assertThat(emailVerified(withoutRef)).isTrue();
+        assertThat(emailVerified(withoutOnboarding)).isTrue();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OnboardingTicketException.Reason.class, mode = EnumSource.Mode.EXCLUDE,
+            names = "EMAIL_OF_ANOTHER_PERSON")
+    @DisplayName("C3 — check_walletCannotAnswer_verifiesAsBeforeAndWarnsWithoutData")
+    void check_walletCannotAnswer_verifiesAsBeforeAndWarnsWithoutData(OnboardingTicketException.Reason reason,
+                                                                      CapturedOutput output) {
+        withOnboarding();
+        HolderRef holder = journeyWithPersonRef();
+        String code = sendCode(holder);
+        tickets.failEmailCheckWith(reason);
+
+        service.check(CGCOM, holder, code, CLIENT);
+
+        assertThat(emailVerified(holder)).isTrue();
+        assertThat(output.getAll()).contains("Email check of journey").doesNotContain(EMAIL, PERSON_REF);
     }
 
     @Test

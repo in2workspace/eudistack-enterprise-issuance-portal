@@ -60,6 +60,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -172,6 +173,11 @@ class ConfirmationApiIT {
         @Override
         public IssuanceResult renewOffer(TenantId tenant, UUID processId) {
             return delegate.renewOffer(tenant, processId);
+        }
+
+        @Override
+        public Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+            return delegate.lifeCycleStatus(tenant, processId);
         }
     }
 
@@ -351,6 +357,29 @@ class ConfirmationApiIT {
         assertThat(issuanceResults()).containsExactly(IssuanceOutcome.ONBOARDING_FAILED);
         assertThat(ticketResults()).containsExactly(TicketOutcome.FAILED);
         assertThat(everything + recordedTrail()).doesNotContain(EMAIL, "openid-credential-offer");
+    }
+
+    @Test
+    @DisplayName("C3 — postConfirmation_ticketEmailOfAnotherPerson_isConflictAndTheEmailIsNotVerifiedInTheJourney")
+    void postConfirmation_ticketEmailOfAnotherPerson_isConflictAndTheEmailIsNotVerifiedInTheJourney()
+            throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
+
+        mvc.perform(confirmation(holder, "{\"email\":\"" + EMAIL + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.type").value("email_of_another_person"))
+                .andExpect(jsonPath("$.credential_offer_uri").doesNotExist());
+
+        mvc.perform(MockMvcRequestBuilders.get(CONTEXT + "/api/v1/journey").contextPath(CONTEXT).with(host())
+                        .with(holder.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email_verification.verified").value(false));
+        assertThat(sessions.read(SANDBOX, journeyOf(holder), Section.EMAIL)).isEmpty();
+        assertThat(processOf(holder)).isNotNull();
+        assertThat(ticketResults()).containsExactly(TicketOutcome.FAILED);
     }
 
     @Test

@@ -7,6 +7,7 @@ import es.in2.issuanceportal.shared.tenant.CurrentTenant;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -28,6 +29,18 @@ class SavedController {
         this.service = service;
         this.holders = holders;
     }
+
+    /** Whether the attestation is saved, asking the Issuer (UX CGCOM, punto 7). The QR asks every few seconds. */
+    @GetMapping("/{requestId}/saved")
+    SavedState checkSaved(HttpServletRequest request, @AuthenticationPrincipal HolderPrincipal principal,
+                          @PathVariable("requestId") String requestId) {
+        IssuanceService.SavedState state = service.checkSaved(CurrentTenant.of(request), holders.of(principal),
+                requestId);
+        return new SavedState(state.saved(), state.opened());
+    }
+
+    /** {@code opened}: the holder opened the onboarding address, in the phone or in this computer. */
+    record SavedState(boolean saved, boolean opened) { }
 
     @PostMapping("/{requestId}/saved")
     @ResponseStatus(HttpStatus.NO_CONTENT)

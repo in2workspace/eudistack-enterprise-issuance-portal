@@ -12,10 +12,12 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -35,6 +37,35 @@ class SavedApiIT extends JourneyRequestsIT {
                 requestOf("r2", EntitlementRecord.Status.AVAILABLE, "280000002"));
         mvc.perform(post(holder, CONFIRMATION, reference("r1"))).andExpect(status().isOk());
         return holder;
+    }
+
+    @Test
+    @DisplayName("QR opened — getSaved_answersSavedAndOpened_andRemembersOpened")
+    void getSaved_answersSavedAndOpened_andRemembersOpened() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(false));
+        tickets.open(entryOf(holder, "r1").ticketId());
+        // The answer above is reused for a few seconds; the next one asks the Wallet Unit Service again.
+        await().atMost(Duration.ofSeconds(8)).pollInterval(Duration.ofSeconds(1)).untilAsserted(() ->
+                mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(true)));
+        tickets.failStatusWith(es.in2.issuanceportal.journey.application.port.OnboardingTicketException.Reason.UNAVAILABLE);
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.opened").value(true));
+    }
+
+    @Test
+    @DisplayName("QR opened — getSaved_walletUnitServiceDown_isOpenedFalseAndNeverAnError")
+    void getSaved_walletUnitServiceDown_isOpenedFalseAndNeverAnError() throws Exception {
+        configure(CONFIG_WITH_ONBOARDING);
+        TestHolder holder = confirmedJourney();
+        tickets.failStatusWith(es.in2.issuanceportal.journey.application.port.OnboardingTicketException.Reason.UNAVAILABLE);
+
+        mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.saved").value(false)).andExpect(jsonPath("$.opened").value(false));
     }
 
     @Test
@@ -189,6 +220,56 @@ class SavedApiIT extends JourneyRequestsIT {
                 .andExpect(jsonPath("$.result").value("confirmed"))
                 .andExpect(jsonPath("$.requests[0].status").value("available"));
         mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].status").value("available"));
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_walletAccepted_isSavedTrueAndTheJourneyShowsIt")
+    void getSaved_walletAccepted_isSavedTrueAndTheJourneyShowsIt() throws Exception {
+        TestHolder holder = confirmedJourney();
+        issuer.api().statusOf(jdbc.sql("SELECT issuance_process_id FROM \"sandbox_issuance_portal\".journey_issuance "
+                + "WHERE journey_id = :id AND request_id = 'r1'").param("id", journeyOf(holder))
+                .query(UUID.class).single(), "ISSUED");
+
+        for (int check = 0; check < 2; check++) {
+            mvc.perform(get(holder, saved("r1"))).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.saved").value(true)).andExpect(jsonPath("$.opened").value(false));
+        }
+
+        mvc.perform(get(holder, "/journey")).andExpect(jsonPath("$.requests[0].status").value("saved"));
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_requestWithoutProcess_is409StepNotAllowed")
+    void getSaved_requestWithoutProcess_is409StepNotAllowed() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        for (String id : List.of("r2", "r9")) {
+            mvc.perform(get(holder, saved(id)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.type").value("step_not_allowed"));
+        }
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_idOfMoreThanSixtyFourCharacters_is400")
+    void getSaved_idOfMoreThanSixtyFourCharacters_is400() throws Exception {
+        TestHolder holder = confirmedJourney();
+
+        mvc.perform(get(holder, saved("r".repeat(65))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.type").value("bad_request"));
+    }
+
+    @Test
+    @DisplayName("UX 7 — getSaved_endedJourney_is410JourneyClosed")
+    void getSaved_endedJourney_is410JourneyClosed() throws Exception {
+        TestHolder holder = confirmedJourney();
+        jdbc.sql("UPDATE \"sandbox_issuance_portal\".journey SET ended_at = now() WHERE id = :id")
+                .param("id", journeyOf(holder)).update();
+
+        mvc.perform(get(holder, saved("r1")))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.type").value("journey_closed"));
     }
 
     /** POST /journey with the holder's token, then the identity of the simulated person 00000001R. */

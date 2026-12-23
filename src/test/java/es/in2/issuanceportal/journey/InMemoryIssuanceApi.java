@@ -35,7 +35,9 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
     private int renewed;
     private boolean notRenewable;
     private RuntimeException renewalFailure;
+    private Runnable beforeRenewal = () -> { };
     private boolean askedInTransaction;
+    private final Map<UUID, String> statuses = new HashMap<>();
 
     public InMemoryIssuanceApi(Clock clock) {
         this.clock = clock;
@@ -73,10 +75,16 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
         this.renewalFailure = exception;
     }
 
+    /** Runs when {@link #renewOffer} is called, before it answers: what happens meanwhile. */
+    public synchronized void beforeRenewal(Runnable action) {
+        this.beforeRenewal = action;
+    }
+
     @Override
     public synchronized IssuanceResult renewOffer(TenantId tenant, UUID processId) {
         askedInTransaction |= TransactionSynchronizationManager.isActualTransactionActive();
         renewals.add(processId);
+        beforeRenewal.run();
         if (renewalFailure != null) {
             throw renewalFailure;
         }
@@ -104,5 +112,15 @@ public final class InMemoryIssuanceApi implements IssuanceApi {
     /** Whether any call arrived with a database transaction open on its thread. */
     public synchronized boolean askedInTransaction() {
         return askedInTransaction;
+    }
+
+    /** The life-cycle status the Issuer gives for a process (UX CGCOM, punto 7); none by default. */
+    public synchronized void statusOf(UUID processId, String status) {
+        statuses.put(processId, status);
+    }
+
+    @Override
+    public synchronized java.util.Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+        return java.util.Optional.ofNullable(statuses.get(processId));
     }
 }

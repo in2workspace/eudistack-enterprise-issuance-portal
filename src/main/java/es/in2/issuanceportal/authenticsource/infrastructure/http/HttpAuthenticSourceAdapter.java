@@ -252,7 +252,8 @@ class HttpAuthenticSourceAdapter implements AuthenticSourceAdapter {
                 .filter(known -> known != RequestStatus.UNDER_REVIEW)
                 .orElseThrow(() -> new SourceCallException("request without a known status"));
         return new SourceRequest(reference, status, mismatchedFields(item, contract), renewal(item, names),
-                optionalText(item, names, "requested_by"), requestedAt(item, names),
+                optionalText(item, names, "requested_by"), date(item, names, "requested_at"),
+                date(item, names, "issued_at"),
                 optionalText(item, names, "display_identifier"), optionalText(item, names, "organization"),
                 status == RequestStatus.AVAILABLE ? data(item, names) : Map.of());
     }
@@ -286,12 +287,13 @@ class HttpAuthenticSourceAdapter implements AuthenticSourceAdapter {
         return node.booleanValue();
     }
 
-    private static Instant requestedAt(JsonNode item, Map<String, String> names) {
-        return text(item, names.get("requested_at")).map(value -> {
+    /** An absent name or value is none; a value that is not an RFC 3339 date in UTC is a failure. */
+    private static Instant date(JsonNode item, Map<String, String> names, String field) {
+        return text(item, names.get(field)).map(value -> {
             try {
                 return Instant.parse(value);
             } catch (DateTimeParseException _) {
-                throw new SourceCallException("requested_at is not a date");
+                throw new SourceCallException(field + " is not a date");
             }
         }).orElse(null);
     }

@@ -32,7 +32,7 @@ import java.util.Set;
  *
  * <p>{@code settings.people} of the tenant's source: {@code [{"identifiers": [{"type", "value"}],
  * "not_found", "requests": [{"source_ref", "status", "mismatched_fields", "renewal", "requested_by",
- * "requested_at", "display_identifier", "organization", "attributes": {...}}], "delay_seconds", "fail",
+ * "requested_at", "issued_at", "display_identifier", "organization", "attributes": {...}}], "delay_seconds", "fail",
  * "dispute_supported", "dispute_fail"}]}. {@code dispute_supported: false} makes the person's source refuse the
  * notice of data not correct, and {@code dispute_fail: true} makes it fail.
  */
@@ -165,6 +165,7 @@ class SimulatedAuthenticSourceAdapter implements AuthenticSourceAdapter {
                             @JsonProperty("renewal") boolean renewal,
                             @JsonProperty("requested_by") String requestedBy,
                             @JsonProperty("requested_at") String requestedAt,
+                            @JsonProperty("issued_at") String issuedAt,
                             @JsonProperty("display_identifier") String displayIdentifier,
                             @JsonProperty("organization") String organization,
                             @JsonProperty("attributes") Map<String, Object> attributes) {
@@ -176,7 +177,7 @@ class SimulatedAuthenticSourceAdapter implements AuthenticSourceAdapter {
                                 : mismatchedFields.stream().map(code -> MismatchedField.fromCode(code).orElseThrow())
                                 .toList(),
                         renewal, requestedBy, requestedAt == null ? null : Instant.parse(requestedAt),
-                        displayIdentifier, organization, attributes);
+                        issuedAt == null ? null : Instant.parse(issuedAt), displayIdentifier, organization, attributes);
             } catch (RuntimeException _) {
                 // The cause's message may quote the request: name the setting only.
                 throw new IllegalStateException("settings.people of the simulated source is invalid");

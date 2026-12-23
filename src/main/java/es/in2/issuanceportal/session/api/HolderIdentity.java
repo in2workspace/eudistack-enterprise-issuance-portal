@@ -11,16 +11,28 @@ import java.util.Optional;
  * Access Token. The Journey module writes it when it opens the journey; the Authentic source module
  * reads it. Its text form carries no personal data.
  *
- * @param email the email of the Access Token, if it carries one; {@code null} otherwise
+ * @param email     the email of the Access Token, if it carries one; {@code null} otherwise
+ * @param personRef the opaque reference of the person, only for a login with a personal identifier (certificate or
+ *                  DNIe); {@code null} otherwise and for a section written before it existed
  */
 public record HolderIdentity(String givenName, String familyName, PersonalIdentifier personalIdentifier,
-                             String email) {
+                             String email, String personRef) {
+
+    /** An identity without person reference. */
+    public HolderIdentity(String givenName, String familyName, PersonalIdentifier personalIdentifier, String email) {
+        this(givenName, familyName, personalIdentifier, email, null);
+    }
 
     public HolderIdentity {
         requireText(givenName, "given_name");
         requireText(familyName, "family_name");
         Objects.requireNonNull(personalIdentifier, "personal_identifier");
         email = email == null || email.isBlank() ? null : email;
+        personRef = personRef == null || personRef.isBlank() ? null : personRef;
+    }
+
+    public Optional<String> personRefIfKnown() {
+        return Optional.ofNullable(personRef);
     }
 
     public Optional<String> emailIfPresent() {
@@ -29,7 +41,7 @@ public record HolderIdentity(String givenName, String familyName, PersonalIdenti
 
     public String toJson() {
         return SectionJson.write(new Document(givenName, familyName,
-                new IdentifierDocument(personalIdentifier.type().code(), personalIdentifier.value()), email));
+                new IdentifierDocument(personalIdentifier.type().code(), personalIdentifier.value()), email, personRef));
     }
 
     /**
@@ -50,7 +62,7 @@ public record HolderIdentity(String givenName, String familyName, PersonalIdenti
                 .orElseThrow(() -> new InvalidSectionException("personal_identifier.type"));
         requireText(identifier.value(), "personal_identifier.value");
         return new HolderIdentity(document.givenName(), document.familyName(),
-                new PersonalIdentifier(type, identifier.value()), document.email());
+                new PersonalIdentifier(type, identifier.value()), document.email(), document.personRef());
     }
 
     @Override
@@ -68,7 +80,8 @@ public record HolderIdentity(String givenName, String familyName, PersonalIdenti
     record Document(@JsonProperty("given_name") String givenName,
                     @JsonProperty("family_name") String familyName,
                     @JsonProperty("personal_identifier") IdentifierDocument personalIdentifier,
-                    @JsonProperty("email") String email) {
+                    @JsonProperty("email") String email,
+                    @JsonProperty("person_ref") String personRef) {
 
         @Override
         public String toString() {

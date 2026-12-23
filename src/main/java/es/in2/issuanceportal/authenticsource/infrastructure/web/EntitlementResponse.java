@@ -40,6 +40,7 @@ record EntitlementResponse(String result, String reason, List<Request> requests)
                    boolean renewal,
                    @JsonProperty("requested_by") String requestedBy,
                    @JsonProperty("requested_at") String requestedAt,
+                   @JsonProperty("issued_at") String issuedAt,
                    @JsonProperty("display_identifier") String displayIdentifier,
                    String organization,
                    Attestation attestation) {
@@ -48,6 +49,7 @@ record EntitlementResponse(String result, String reason, List<Request> requests)
             return new Request(request.id(), request.status().code(),
                     request.mismatchedFields().stream().map(MismatchedField::code).toList(), request.renewal(),
                     request.requestedBy(), request.requestedAt() == null ? null : request.requestedAt().toString(),
+                    request.issuedAt() == null ? null : request.issuedAt().toString(),
                     request.displayIdentifier(), request.organization(),
                     request.preview().map(Attestation::of).orElse(null));
         }

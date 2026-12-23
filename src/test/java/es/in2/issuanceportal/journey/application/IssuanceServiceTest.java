@@ -14,7 +14,9 @@ import es.in2.issuanceportal.journey.application.port.IssuanceRequest;
 import es.in2.issuanceportal.journey.application.port.IssuanceUnavailableException;
 import es.in2.issuanceportal.journey.application.port.IssuanceResult;
 import es.in2.issuanceportal.journey.application.port.JourneyAuditTrail;
+import es.in2.issuanceportal.journey.application.port.OnboardingTicket;
 import es.in2.issuanceportal.journey.application.port.OnboardingTicketException;
+import es.in2.issuanceportal.journey.application.port.OnboardingTickets;
 import es.in2.issuanceportal.shared.systemtoken.SystemTokenUnavailableException;
 import es.in2.issuanceportal.journey.domain.Journey;
 import es.in2.issuanceportal.journey.domain.JourneyIssuance;
@@ -46,6 +48,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionOperations;
@@ -61,6 +64,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class IssuanceServiceTest {
@@ -131,10 +135,38 @@ class IssuanceServiceTest {
                     askedInsideTransaction.compareAndSet(false, inTransaction.get());
                     return api.renewOffer(tenant, processId);
                 }
+
+                @Override
+                public java.util.Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+                    // Asked outside the journey lock, like the issuance (UX CGCOM, punto 7).
+                    askedInsideTransaction.compareAndSet(false, inTransaction.get());
+                    return api.lifeCycleStatus(tenant, processId);
+                }
             },
-            (tenant, url, email, offer, expiresIn) -> {
-                ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
-                return tickets.request(tenant, url, email, offer, expiresIn);
+            new OnboardingTickets() {
+                @Override
+                public OnboardingTicket request(TenantId tenant, String url, String email, String offer,
+                                                Duration expiresIn, String personRef) {
+                    ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
+                    return tickets.request(tenant, url, email, offer, expiresIn, personRef);
+                }
+
+                @Override
+                public boolean emailAvailable(TenantId tenant, String url, String email, String personRef) {
+                    return tickets.emailAvailable(tenant, url, email, personRef);
+                }
+
+                @Override
+                public Status status(TenantId tenant, String url, UUID ticketId) {
+                    ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
+                    return tickets.status(tenant, url, ticketId);
+                }
+
+                @Override
+                public Withdrawal withdraw(TenantId tenant, String url, UUID ticketId) {
+                    ticketAskedInsideTransaction.compareAndSet(false, inTransaction.get());
+                    return tickets.withdraw(tenant, url, ticketId);
+                }
             },
             trail, new TrackedTransactions(), clock);
 
@@ -1095,7 +1127,8 @@ class IssuanceServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(OnboardingTicketException.Reason.class)
+    @EnumSource(value = OnboardingTicketException.Reason.class, mode = EnumSource.Mode.EXCLUDE,
+            names = "EMAIL_OF_ANOTHER_PERSON")
     @DisplayName("EUD-277 AC-12 — confirm_ticketNotCreated_isOnboardingUnavailableWithoutOfferAndKeepsOnlyTheProcess")
     void confirm_ticketNotCreated_isOnboardingUnavailableWithoutOfferAndKeepsOnlyTheProcess(
             OnboardingTicketException.Reason reason) {
@@ -1122,6 +1155,80 @@ class IssuanceServiceTest {
         assertThat(trail.ticketRequests()).singleElement()
                 .satisfies(event -> assertThat(event.result()).isEqualTo(JourneyAuditTrail.TicketOutcome.FAILED));
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).isEmpty();
+    }
+
+    private void withPersonRef(HolderRef holder, String personRef) {
+        HolderIdentity identity = HolderIdentity.fromJson(
+                sessions.read(CGCOM, journeyOf(holder), Section.IDENTITY).orElseThrow());
+        sessions.write(CGCOM, journeyOf(holder), Section.IDENTITY, new HolderIdentity(identity.givenName(),
+                identity.familyName(), identity.personalIdentifier(), identity.email(), personRef).toJson());
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_holderWithPersonRef_sendsItInTheTicketRequest")
+    void confirm_holderWithPersonRef_sendsItInTheTicketRequest() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).singleElement()
+                .satisfies(call -> assertThat(call.personRef()).isEqualTo("0123456789abcdef0123456789abcdef"));
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_holderWithoutPersonRef_sendsNone")
+    void confirm_holderWithoutPersonRef_sendsNone() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).singleElement().satisfies(call -> assertThat(call.personRef()).isNull());
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_renewalAfterTheTicketFailed_sendsThePersonRefAgain")
+    void confirm_renewalAfterTheTicketFailed_sendsThePersonRefAgain() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+        tickets.failWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+        tickets.recover();
+
+        service.confirm(CGCOM, holder, "r1");
+
+        assertThat(tickets.calls()).extracting(InMemoryOnboardingTickets.Call::personRef)
+                .containsOnly("0123456789abcdef0123456789abcdef").hasSize(2);
+    }
+
+    @Test
+    @DisplayName("C3 — confirm_ticketEmailOfAnotherPerson_endsTheEmailVerificationAsNotVerifiedAndKeepsTheProcess")
+    void confirm_ticketEmailOfAnotherPerson_endsTheEmailVerificationAsNotVerifiedAndKeepsTheProcess() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        withPersonRef(holder, "0123456789abcdef0123456789abcdef");
+        tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
+
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.EMAIL_OF_ANOTHER_PERSON));
+
+        EmailVerificationRecord verification = EmailVerificationRecord.fromJson(
+                sessions.read(CGCOM, journeyOf(holder), Section.EMAIL_VERIFICATION).orElseThrow());
+        assertThat(EmailVerificationService.fromRecord(verification).isVerified()).isFalse();
+        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isEmpty();
+        // The key goes too: with one, no code can be sent to write another email (EC-12).
+        assertThat(IssuanceRecord.fromJson(sessions.read(CGCOM, journeyOf(holder), Section.ISSUANCE).orElseThrow())
+                .requests()).isEmpty();
+        assertThat(processOf(journeyOf(holder))).isPresent();
+        assertThat(stored(holder).state()).isEqualTo(JourneyState.IN_PROGRESS);
+        assertThat(trail.ticketRequests()).singleElement()
+                .satisfies(event -> assertThat(event.result()).isEqualTo(JourneyAuditTrail.TicketOutcome.FAILED));
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.STEP_NOT_ALLOWED));
     }
 
     @Test
@@ -1251,6 +1358,27 @@ class IssuanceServiceTest {
         assertThat(trail.events().stream().filter(e -> e.kind() == JourneyAuditTrail.Kind.COMPLETED)).hasSize(1);
         assertThat(stored(holder).completedAt()).isPresent();
         assertThat(stored(holder).endedAt()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-05 — confirm_requestAlreadyIssued_isIssuedAgainWithItsOwnKey")
+    void confirm_requestAlreadyIssued_isIssuedAgainWithItsOwnKey() {
+        configs.put(CGCOM, config("doctorid.sd.1", DOCTORID_PLACEMENT, Onboarding.DISABLED));
+        EntitlementRecord.Request notIssued = request("r1", EntitlementRecord.Status.AVAILABLE, "280000001");
+        EntitlementRecord.Request earlier = request("r2", EntitlementRecord.Status.AVAILABLE, "280000001");
+        EntitlementRecord.Request issued = new EntitlementRecord.Request(earlier.id(), earlier.sourceRef(),
+                earlier.status(), earlier.mismatchedFields(), earlier.renewal(), earlier.requestedBy(), null,
+                Instant.parse("2026-10-20T10:00:00Z"), earlier.displayIdentifier(), earlier.organization(),
+                earlier.claims(), earlier.preview());
+        HolderRef holder = journeyWithRequests(notIssued, issued);
+
+        service.confirm(CGCOM, holder, "r1");
+        service.confirm(CGCOM, holder, "r2");
+
+        assertThat(api.calls()).hasSize(2);
+        assertThat(api.calls().get(0).idempotencyKey()).isNotEqualTo(api.calls().get(1).idempotencyKey());
+        assertThat(issuances.findByJourney(CGCOM, stored(holder).id())).extracting(JourneyIssuance::requestId)
+                .containsExactly("r1", "r2");
     }
 
     @Test
@@ -1394,15 +1522,39 @@ class IssuanceServiceTest {
     }
 
     @Test
-    @DisplayName("ES-06 — newOffer_addressStillWorking_isStepNotAllowedAndNothingIsAsked")
-    void newOffer_addressStillWorking_isStepNotAllowedAndNothingIsAsked() {
+    @DisplayName("UX CGCOM punto 7 — checkSaved_issuerSaysAccepted_savesTheRequestOnce")
+    void checkSaved_issuerSaysAccepted_savesTheRequestOnce() {
         HolderRef holder = confirmedOnce();
-        clock.advance(Duration.ofMinutes(9));
+        assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isFalse();
 
-        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+        api.statusOf(processOf(journeyOf(holder)).orElseThrow(), "VALID");
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isTrue();
+        assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isTrue();
+        assertThatThrownBy(() -> service.declareSaved(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
                 ProblemCode.STEP_NOT_ALLOWED));
+    }
 
-        assertThat(api.renewals()).isEmpty();
+    @Test
+    @DisplayName("UX CGCOM punto 7 — checkSaved_stillDraft_isNotSaved")
+    void checkSaved_stillDraft_isNotSaved() {
+        HolderRef holder = confirmedOnce();
+        api.statusOf(processOf(journeyOf(holder)).orElseThrow(), "DRAFT");
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1").saved()).isFalse();
+    }
+
+    @Test
+    @DisplayName("UX CGCOM punto 3 — newOffer_addressStillWorking_renewsIt")
+    void newOffer_addressStillWorking_renewsIt() {
+        HolderRef holder = confirmedOnce();
+        clock.advance(Duration.ofMinutes(1));
+
+        IssuanceService.Offer offer = service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(offer).isNotNull();
+        assertThat(api.renewals()).hasSize(1);
     }
 
     @Test
@@ -1697,6 +1849,422 @@ class IssuanceServiceTest {
                 new PersonalIdentifier(IdentifierType.PERSONAL_ID, "00000001R"), "elena.token@example.test").toJson());
         journey.reach(CGCOM, holder, JourneyProgress.Step.IDENTIFIED);
         return holder;
+    }
+
+    // --- The QR was opened: renew only if nobody opened it (contract B) ---
+
+    private HolderRef confirmedWithOnboarding() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        service.confirm(CGCOM, holder, "r1");
+        return holder;
+    }
+
+    private IssuanceRecord.Entry entryOf(HolderRef holder) {
+        return IssuanceRecord.fromJson(sessions.read(CGCOM, journeyOf(holder), Section.ISSUANCE).orElseThrow())
+                .entry("r1").orElseThrow();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_withdrawsTheTicketAndOnlyThenAsksTheIssuer")
+    void newOffer_onlyIfUnopened_withdrawsTheTicketAndOnlyThenAsksTheIssuer() {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID first = entryOf(holder).ticketId();
+        assertThat(first).isNotNull();
+        clock.advance(Duration.ofSeconds(500));
+
+        IssuanceService.Offer offer = service.newOffer(CGCOM, holder, "r1", true);
+
+        assertThat(tickets.withdrawCalls()).containsExactly(first);
+        assertThat(api.renewals()).hasSize(1);
+        assertThat(offer.onboardingUrl()).isNotNull();
+        assertThat(entryOf(holder).ticketId()).isNotEqualTo(first).isEqualTo(tickets.lastTicketId());
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+        assertThat(ticketAskedInsideTransaction).isFalse();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("C3 — newOffer_emailOfAnotherPersonInACompletedJourney_keepsTheVerifiedEmail")
+    void newOffer_emailOfAnotherPersonInACompletedJourney_keepsTheVerifiedEmail(boolean onlyIfUnopened) {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID first = entryOf(holder).ticketId();
+        tickets.failWith(OnboardingTicketException.Reason.EMAIL_OF_ANOTHER_PERSON);
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", onlyIfUnopened)).satisfies(e -> assertProblem(e,
+                ProblemCode.EMAIL_OF_ANOTHER_PERSON));
+
+        assertThat(tickets.withdrawCalls()).containsExactly(first);
+        // A completed journey cannot send another code: it keeps the email, and only the voided offer is dropped.
+        assertThat(stored(holder).state()).isEqualTo(JourneyState.COMPLETED);
+        assertThat(sessions.read(CGCOM, journeyOf(holder), Section.EMAIL)).isPresent();
+        assertThat(entryOf(holder).credentialOfferUri()).isNull();
+        assertThat(processOf(journeyOf(holder))).isPresent();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_ticketOpened_isOfferNotRenewedAndTheIssuerIsNeverAsked")
+    void newOffer_onlyIfUnopened_ticketOpened_isOfferNotRenewedAndTheIssuerIsNeverAsked() {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.open(entryOf(holder).ticketId());
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(api.renewals()).isEmpty();
+        assertThat(entryOf(holder).ticketOpened()).isTrue();
+        assertThat(entryOf(holder).offerUri()).isPresent();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OnboardingTicketException.Reason.class)
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_withdrawalFails_isOfferNotRenewedAndTheIssuerIsNeverAsked")
+    void newOffer_onlyIfUnopened_withdrawalFails_isOfferNotRenewedAndTheIssuerIsNeverAsked(
+            OnboardingTicketException.Reason reason) {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.failWithdrawalWith(reason);
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(api.renewals()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_ticketGone_isOfferNotRenewedAndTheIssuerIsNeverAsked")
+    void newOffer_onlyIfUnopened_ticketGone_isOfferNotRenewedAndTheIssuerIsNeverAsked() {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.openAndDelete(entryOf(holder).ticketId());
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(tickets.withdrawCalls()).hasSize(1);
+        assertThat(api.renewals()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_tenantWithoutOnboarding_isOfferNotRenewedAndNothingIsAsked")
+    void newOffer_onlyIfUnopened_tenantWithoutOnboarding_isOfferNotRenewedAndNothingIsAsked() {
+        HolderRef holder = confirmedOnce();
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(api.renewals()).isEmpty();
+        assertThat(tickets.withdrawCalls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_onlyIfUnopened_entryWithoutTicketId_isOfferNotRenewedAndNothingIsAsked")
+    void newOffer_onlyIfUnopened_entryWithoutTicketId_isOfferNotRenewedAndNothingIsAsked() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry entry = entryOf(holder);
+        // A session written before the ticket id was kept.
+        sessions.write(CGCOM, journeyOf(holder), Section.ISSUANCE, IssuanceRecord.empty().with("r1",
+                new IssuanceRecord.Entry(entry.idempotencyKey(), entry.email(), entry.credentialOfferUri(),
+                        entry.offerExpiresAt(), entry.onboardingUrl(), entry.onboardingExpiresAt())).toJson());
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(api.renewals()).isEmpty();
+        assertThat(tickets.withdrawCalls()).isEmpty();
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isFalse();
+        assertThat(tickets.statusCalls()).isEmpty();
+        // The holder can still ask, as always.
+        assertThat(service.newOffer(CGCOM, holder, "r1", false).onboardingUrl()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_issuerFailsAfterTheWithdrawal_theNextOrdinaryNewOfferWorks")
+    void newOffer_issuerFailsAfterTheWithdrawal_theNextOrdinaryNewOfferWorks() {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID withdrawn = entryOf(holder).ticketId();
+        api.failRenewalWith(new IssuanceUnavailableException(IssuanceUnavailableException.Reason.NETWORK));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.ISSUANCE_UNAVAILABLE));
+
+        assertThat(tickets.withdrawCalls()).containsExactly(withdrawn);
+        // The withdrawn ticket is dropped: it must never be read as an opened one.
+        assertThat(entryOf(holder).ticketId()).isNull();
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isFalse();
+        api.failRenewalWith(null);
+
+        IssuanceService.Offer offer = service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(offer.onboardingUrl()).isNotNull();
+        assertThat(entryOf(holder).ticketId()).isNotNull().isNotEqualTo(withdrawn);
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isFalse();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_ordinary_withdrawsThePreviousTicketSoOnlyOneCanBeRedeemed")
+    void newOffer_ordinary_withdrawsThePreviousTicketSoOnlyOneCanBeRedeemed() {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID first = entryOf(holder).ticketId();
+        clock.advance(Duration.ofSeconds(10));
+
+        service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(tickets.withdrawCalls()).containsExactly(first);
+        assertThat(api.renewals()).hasSize(1);
+        assertThat(entryOf(holder).ticketId()).isNotEqualTo(first).isEqualTo(tickets.lastTicketId());
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_ordinary_openedTicket_isRenewedAnyway")
+    void newOffer_ordinary_openedTicket_isRenewedAnyway() {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.open(entryOf(holder).ticketId());
+
+        service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(api.renewals()).hasSize(1);
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OnboardingTicketException.Reason.class)
+    @DisplayName("QR opened — newOffer_ordinary_withdrawalFails_isUnavailableAndKeepsTheTicket")
+    void newOffer_ordinary_withdrawalFails_isUnavailableAndKeepsTheTicket(OnboardingTicketException.Reason reason) {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        tickets.failWithdrawalWith(reason);
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+
+        assertThat(api.renewals()).isEmpty();
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_withdrawalThrowsAnUnmappedError_keepsTheTicketForTheNextCall")
+    void newOffer_withdrawalThrowsAnUnmappedError_keepsTheTicketForTheNextCall() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        tickets.breakWithdrawalWith(new IllegalArgumentException("invalid address"));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1", true)).satisfies(e -> assertProblem(e,
+                ProblemCode.OFFER_NOT_RENEWED));
+
+        assertThat(api.renewals()).isEmpty();
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_twoAtOnce_theSecondToFinishWithdrawsItsTicketAndIsRefused")
+    void newOffer_twoAtOnce_theSecondToFinishWithdrawsItsTicketAndIsRefused() {
+        HolderRef holder = confirmedWithOnboarding();
+        AtomicReference<UUID> winner = new AtomicReference<>();
+        AtomicBoolean nested = new AtomicBoolean();
+        api.beforeRenewal(() -> {
+            if (nested.compareAndSet(false, true)) {
+                // The first call holds the ticket too long: the second one is let through.
+                clock.advance(Duration.ofMinutes(2));
+                service.newOffer(CGCOM, holder, "r1");
+                winner.set(entryOf(holder).ticketId());
+                // So that the ticket of the slower call is the last one.
+                clock.advance(Duration.ofSeconds(1));
+            }
+        });
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.STEP_NOT_ALLOWED));
+
+        assertThat(entryOf(holder).ticketId()).isEqualTo(winner.get()).isNotEqualTo(tickets.lastTicketId());
+        assertThat(tickets.withdrawCalls()).contains(tickets.lastTicketId()).doesNotContain(winner.get());
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_whileAnotherWithdraws_isRefusedAndAFailedWithdrawalKeepsTheTicket")
+    void newOffer_whileAnotherWithdraws_isRefusedAndAFailedWithdrawalKeepsTheTicket() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        AtomicReference<Throwable> second = new AtomicReference<>();
+        AtomicReference<IssuanceService.SavedState> poll = new AtomicReference<>();
+        tickets.beforeWithdrawal(() -> {
+            second.set(catchThrowable(() -> service.newOffer(CGCOM, holder, "r1")));
+            poll.set(service.checkSaved(CGCOM, holder, "r1"));
+        });
+        tickets.breakWithdrawalWith(new IllegalStateException("no answer"));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+
+        assertProblem(second.get(), ProblemCode.STEP_NOT_ALLOWED);
+        assertThat(poll.get()).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(api.renewals()).isEmpty();
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_completingFails_withdrawsTheNewTicket")
+    void newOffer_completingFails_withdrawsTheNewTicket() {
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        tickets.failWith(OnboardingTicketException.Reason.UNAVAILABLE);
+        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ONBOARDING_UNAVAILABLE));
+        tickets.recover();
+        trail.failFromNowOn();
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(ProblemException.class);
+
+        assertThat(tickets.withdrawCalls()).containsExactly(tickets.lastTicketId());
+    }
+
+    @Test
+    @DisplayName("UX 7 — checkSaved_walletAccepted_savesTheRequestAsConfirmedByTheIssuer")
+    void checkSaved_walletAccepted_savesTheRequestAsConfirmedByTheIssuer() {
+        HolderRef holder = confirmedWithOnboarding();
+        api.statusOf(trail.issuanceRequests().getFirst().issuanceProcessId().orElseThrow(), "ISSUED");
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(true, false));
+
+        assertThat(trail.savedRequests()).singleElement()
+                .satisfies(event -> assertThat(event.origin())
+                        .isEqualTo(JourneyAuditTrail.SavedOrigin.ISSUER_CONFIRMED));
+    }
+
+    @Test
+    @DisplayName("UX 7 — newOffer_notRenewableOfARequestSavedMeanwhile_tracesItSavedOnce")
+    void newOffer_notRenewableOfARequestSavedMeanwhile_tracesItSavedOnce() {
+        HolderRef holder = confirmedWithOnboarding();
+        api.statusOf(trail.issuanceRequests().getFirst().issuanceProcessId().orElseThrow(), "VALID");
+        api.notRenewable();
+        api.beforeRenewal(() -> service.checkSaved(CGCOM, holder, "r1"));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.REQUEST_SAVED));
+
+        assertThat(trail.savedRequests()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("QR opened — newOffer_ordinary_issuerFailsAndNothingWithdrawn_keepsTheOfferAndItsTicket")
+    void newOffer_ordinary_issuerFailsAndNothingWithdrawn_keepsTheOfferAndItsTicket() {
+        HolderRef holder = confirmedWithOnboarding();
+        IssuanceRecord.Entry before = entryOf(holder);
+        tickets.openAndDelete(before.ticketId());
+        api.failRenewalWith(new IssuanceUnavailableException(IssuanceUnavailableException.Reason.NETWORK));
+
+        assertThatThrownBy(() -> service.newOffer(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
+                ProblemCode.ISSUANCE_UNAVAILABLE));
+
+        assertThat(entryOf(holder)).isEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_whileThePortalWithdrawsTheTicket_isNotReadAsOpened")
+    void checkSaved_whileThePortalWithdrawsTheTicket_isNotReadAsOpened() {
+        HolderRef holder = confirmedWithOnboarding();
+        AtomicReference<IssuanceService.SavedState> meanwhile = new AtomicReference<>();
+        // Right after the Wallet Unit Service deletes the ticket, and before the Issuer answers.
+        api.beforeRenewal(() -> meanwhile.set(service.checkSaved(CGCOM, holder, "r1")));
+
+        service.newOffer(CGCOM, holder, "r1", true);
+
+        assertThat(meanwhile.get()).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @Test
+    @DisplayName("UX CGCOM punto 7 — checkSaved_askedInALoop_reachesTheOtherServicesOnce")
+    void checkSaved_askedInALoop_reachesTheOtherServicesOnce() {
+        HolderRef holder = confirmedWithOnboarding();
+
+        service.checkSaved(CGCOM, holder, "r1");
+        service.checkSaved(CGCOM, holder, "r1");
+        service.checkSaved(CGCOM, holder, "r1");
+        assertThat(tickets.statusCalls()).hasSize(1);
+
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
+        service.checkSaved(CGCOM, holder, "r1");
+        assertThat(tickets.statusCalls()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_pendingTicket_isNotOpened")
+    void checkSaved_pendingTicket_isNotOpened() {
+        HolderRef holder = confirmedWithOnboarding();
+
+        IssuanceService.SavedState state = service.checkSaved(CGCOM, holder, "r1");
+
+        assertThat(state).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(tickets.statusCalls()).containsExactly(entryOf(holder).ticketId());
+        assertThat(ticketAskedInsideTransaction).isFalse();
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_openedTicket_isRememberedWithoutAskingAgain")
+    void checkSaved_openedTicket_isRememberedWithoutAskingAgain() {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.open(entryOf(holder).ticketId());
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, true));
+        clock.advance(IssuanceService.SAVED_CHECK_REUSE);
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, true));
+
+        assertThat(tickets.statusCalls()).hasSize(1);
+        assertThat(entryOf(holder).ticketOpened()).isTrue();
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_ticketGoneBeforeItsExpiry_meansItWasOpened")
+    void checkSaved_ticketGoneBeforeItsExpiry_meansItWasOpened() {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.openAndDelete(entryOf(holder).ticketId());
+        clock.advance(Duration.ofSeconds(100));
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isTrue();
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_ticketGoneAfterItsExpiry_saysNothing")
+    void checkSaved_ticketGoneAfterItsExpiry_saysNothing() {
+        HolderRef holder = confirmedWithOnboarding();
+        // Past the ticket (540 s), before the journey ends.
+        clock.advance(Duration.ofSeconds(560));
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isFalse();
+        assertThat(tickets.statusCalls()).hasSize(1);
+        assertThat(entryOf(holder).ticketOpened()).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OnboardingTicketException.Reason.class)
+    @DisplayName("QR opened — checkSaved_walletUnitServiceFails_isNotOpenedAndNeverBreaksTheCheck")
+    void checkSaved_walletUnitServiceFails_isNotOpenedAndNeverBreaksTheCheck(OnboardingTicketException.Reason reason) {
+        HolderRef holder = confirmedWithOnboarding();
+        tickets.failStatusWith(reason);
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, false));
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_tenantWithoutOnboarding_isNeverOpenedAndAsksNoTicket")
+    void checkSaved_tenantWithoutOnboarding_isNeverOpenedAndAsksNoTicket() {
+        HolderRef holder = confirmedOnce();
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1")).isEqualTo(new IssuanceService.SavedState(false, false));
+        assertThat(tickets.statusCalls()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("QR opened — checkSaved_renewedMeanwhile_doesNotMarkTheNewTicketOpened")
+    void checkSaved_renewedMeanwhile_doesNotMarkTheNewTicketOpened() {
+        HolderRef holder = confirmedWithOnboarding();
+        UUID old = entryOf(holder).ticketId();
+        tickets.open(old);
+        service.newOffer(CGCOM, holder, "r1");
+
+        assertThat(service.checkSaved(CGCOM, holder, "r1").opened()).isFalse();
+        assertThat(entryOf(holder).ticketId()).isNotEqualTo(old);
     }
 
     /** What the holder has before confirming: the entitlement and the email verified with a code. */

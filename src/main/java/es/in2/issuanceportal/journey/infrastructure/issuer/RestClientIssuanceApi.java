@@ -56,7 +56,8 @@ import java.util.function.Function;
  *
  * <p>Each tenant has its own bulkhead (a bound on the issuances in progress) and circuit breaker (opened by
  * network errors, timeouts and 5xx, never by a 4xx): when either refuses, the Issuer is not called and the
- * answer is unavailable (SEC-25, SEC-27). The waits between retries vary at random.
+ * answer is unavailable (SEC-25, SEC-27). The waits between retries vary at random. The status check has a
+ * bulkhead and a circuit breaker of its own, a shorter timeout and no retries, so it never takes the issuance's.
  *
  * <p>A network error or timeout is retried up to {@value #MAX_RETRIES} times, and so is a 503 if the service
  * is set to; every attempt carries the same idempotency key. A 4xx is never retried, and neither is a 503 that asks to wait more than {@link #MAX_RETRY_AFTER}. Nothing of the request, the
@@ -78,6 +79,7 @@ final class RestClientIssuanceApi implements IssuanceApi {
     private static final String RENEWAL_PATH = "/credential-offer";
 
     private final RestClient http;
+    private final RestClient statusHttp;
     private final String issuancesUrl;
     private final boolean retryOn503;
     private final PublicHostProperties publicHosts;
@@ -87,10 +89,13 @@ final class RestClientIssuanceApi implements IssuanceApi {
     private final IssuerApiProperties properties;
     private final Map<TenantId, Bulkhead> bulkheads = new ConcurrentHashMap<>();
     private final Map<TenantId, CircuitBreaker> circuitBreakers = new ConcurrentHashMap<>();
+    private final Map<TenantId, Bulkhead> statusBulkheads = new ConcurrentHashMap<>();
+    private final Map<TenantId, CircuitBreaker> statusCircuitBreakers = new ConcurrentHashMap<>();
 
-    RestClientIssuanceApi(RestClient http, IssuerApiProperties properties, PublicHostProperties publicHosts,
-                          SystemTokenProvider systemTokens, Clock clock) {
+    RestClientIssuanceApi(RestClient http, RestClient statusHttp, IssuerApiProperties properties,
+                          PublicHostProperties publicHosts, SystemTokenProvider systemTokens, Clock clock) {
         this.http = http;
+        this.statusHttp = statusHttp;
         this.properties = properties;
         this.issuancesUrl = stripTrailingSlash(properties.issuerInternalUrl()) + ISSUANCES_PATH;
         this.retryOn503 = properties.retryOn503();
@@ -117,16 +122,70 @@ final class RestClientIssuanceApi implements IssuanceApi {
         return run(tenant, token -> resultOf(tenant, send(tenant, token, url, null, null), processId));
     }
 
+    @Override
+    public Optional<String> lifeCycleStatus(TenantId tenant, UUID processId) {
+        Bulkhead bulkhead = statusBulkheads.computeIfAbsent(tenant, key -> newBulkhead("issuance-status-", key));
+        if (!bulkhead.tryAcquirePermission()) {
+            log.debug("Too many status checks of tenant {} in progress: not called", tenant);
+            return Optional.empty();
+        }
+        try {
+            SystemToken token = systemTokens.tokenFor(tenant);
+            return statusCircuitBreakers
+                    .computeIfAbsent(tenant, key -> newCircuitBreaker("issuance-status-", key))
+                    .executeSupplier(() -> readStatus(tenant, token, processId));
+        } catch (RuntimeException e) {
+            // Asked again in a few seconds: a failure only means "not known yet".
+            log.debug("Status of process {} of tenant {} not read: {}", processId, tenant, e.getClass().getSimpleName());
+            return Optional.empty();
+        } finally {
+            bulkhead.onComplete();
+        }
+    }
+
+    /** One attempt. A network error and a 5xx count against the circuit; a 4xx does not. */
+    private Optional<String> readStatus(TenantId tenant, SystemToken token, UUID processId) {
+        StatusAnswer answer;
+        try {
+            answer = statusHttp.get()
+                    .uri(issuancesUrl + "/" + processId)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token.value())
+                    .header("X-Tenant", tenant.value())
+                    .header("X-Forwarded-Host", publicHosts.hostOf(tenant))
+                    .header("X-Forwarded-Proto", "https")
+                    .exchange((req, res) -> new StatusAnswer(res.getStatusCode(),
+                            res.getStatusCode().is2xxSuccessful() ? res.bodyTo(StatusBody.class) : null));
+        } catch (ResourceAccessException _) {
+            throw new IssuanceUnavailableException(IssuanceUnavailableException.Reason.NETWORK);
+        }
+        if (answer.status.value() == 401) {
+            log.warn("The issuance API of tenant {} answered 401 to a status check", tenant);
+            systemTokens.invalidate(tenant);
+        } else if (answer.status.is5xxServerError()) {
+            throw new IssuanceUnavailableException(IssuanceUnavailableException.Reason.SERVER_ERROR);
+        }
+        return Optional.ofNullable(answer.body).map(StatusBody::lifeCycleStatus);
+    }
+
+    private record StatusAnswer(HttpStatusCode status, StatusBody body) {
+    }
+
+    /** The only field of the process detail the portal reads. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StatusBody(@JsonProperty("life_cycle_status") String lifeCycleStatus) {
+    }
+
     /** One call to the Issuer with the bulkhead, the circuit breaker and the retries of the tenant. */
     private IssuanceResult run(TenantId tenant, Function<SystemToken, IssuanceResult> attempt) {
         SystemToken token = systemTokens.tokenFor(tenant);
-        Bulkhead bulkhead = bulkheads.computeIfAbsent(tenant, this::newBulkhead);
+        Bulkhead bulkhead = bulkheads.computeIfAbsent(tenant, key -> newBulkhead("issuance-api-", key));
         if (!bulkhead.tryAcquirePermission()) {
             log.warn("The issuance API of tenant {} has {} issuances in progress: not called", tenant,
                     properties.maxConcurrentPerTenant());
             throw new IssuanceUnavailableException(IssuanceUnavailableException.Reason.TOO_MANY_CALLS);
         }
-        CircuitBreaker circuit = circuitBreakers.computeIfAbsent(tenant, this::newCircuitBreaker);
+        CircuitBreaker circuit = circuitBreakers.computeIfAbsent(tenant, key -> newCircuitBreaker("issuance-api-", key));
         try {
             return retry.executeSupplier(() -> circuit.executeSupplier(() -> attempt.apply(token)));
         } catch (CallNotPermittedException _) {
@@ -140,16 +199,16 @@ final class RestClientIssuanceApi implements IssuanceApi {
         }
     }
 
-    private Bulkhead newBulkhead(TenantId tenant) {
-        return Bulkhead.of("issuance-api-" + tenant.value(), BulkheadConfig.custom()
+    private Bulkhead newBulkhead(String name, TenantId tenant) {
+        return Bulkhead.of(name + tenant.value(), BulkheadConfig.custom()
                 .maxConcurrentCalls(properties.maxConcurrentPerTenant())
                 .maxWaitDuration(Duration.ZERO)
                 .build());
     }
 
     /** Only what says the Issuer is unwell counts as a failure: a 4xx and any other rejection do not. */
-    private CircuitBreaker newCircuitBreaker(TenantId tenant) {
-        return CircuitBreaker.of("issuance-api-" + tenant.value(), CircuitBreakerConfig.custom()
+    private CircuitBreaker newCircuitBreaker(String name, TenantId tenant) {
+        return CircuitBreaker.of(name + tenant.value(), CircuitBreakerConfig.custom()
                 .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
                 .slidingWindowSize(properties.circuitMinimumCalls())
                 .minimumNumberOfCalls(properties.circuitMinimumCalls())
