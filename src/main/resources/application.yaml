@@ -14,6 +14,10 @@ spring:
     hikari:
       # Fail fast with 503 when the database is down instead of holding the request ~30 s.
       connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:3000}
+      data-source-properties:
+        # A broken constraint quotes the row in the error detail, with the holder's reference: it must not reach the
+        # log. Here and not in the URL, which each environment replaces.
+        logServerErrorDetail: false
   # SES SMTP interface, same properties and variables as the wallet. The timeouts keep the 5 s a send may take
   # before the holder is told the mail is unavailable (NFR-1).
   mail:
@@ -157,7 +161,8 @@ issuance-portal:
 # AUDITORIA_CLIENT_BASEURL.
 auditoria:
   source: issuance-portal
-  # The first catalogue that declares every event of the portal, IssuanceRequestConfirmed included.
+  # The first catalogue that declares every event type of the portal, IssuanceRequestConfirmed included. The origin
+  # issuer_confirmed of IssuanceRequestSaved needs 2.8.0 (TD-30 of EUD-262).
   catalog-version: 2.7.0
   publisher:
     enabled: ${AUDIT_PUBLISHER_ENABLED:false}

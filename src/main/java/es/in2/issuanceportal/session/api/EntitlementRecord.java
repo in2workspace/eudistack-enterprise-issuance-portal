@@ -143,8 +143,8 @@ public record EntitlementRecord(IdentifierType identifierType, String email, Lis
     /**
      * One request of the holder.
      *
-     * @param id        opaque, assigned by the Authentic source module, stable within the journey and at
-     *                  most 64 characters
+     * @param id        opaque, assigned by the Authentic source module with the format of
+     *                  {@link #isRequestId}, stable within the journey
      * @param sourceRef the source's own reference. Never leaves the service nor reaches a log
      * @param issuedAt  when the attestation of the request was issued; {@code null} if it never was, and for a section
      *                  written before the field existed

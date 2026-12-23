@@ -537,6 +537,33 @@ class IssuanceServiceTest {
                 JourneyAuditTrail.ConfirmationOutcome.REQUEST_NOT_AVAILABLE);
     }
 
+    @Test
+    @DisplayName("EUD-419 EC-01 — confirm_whileARenewalWithdrawsItsTicket_recordsRequestNotAvailable")
+    void confirm_whileARenewalWithdrawsItsTicket_recordsRequestNotAvailable() {
+        // Arrange: the address expired, so only the withdrawal in course refuses the confirmation.
+        withOnboarding();
+        HolderRef holder = entitledJourney();
+        service.confirm(CGCOM, holder, "r1");
+        clock.advance(Duration.ofMinutes(10));
+        UUID journeyId = journeyOf(holder);
+        IssuanceRecord section = IssuanceRecord.fromJson(
+                sessions.read(CGCOM, journeyId, Section.ISSUANCE).orElseThrow());
+        IssuanceRecord.Entry entry = section.entry("r1").orElseThrow();
+        assertThat(entry.onboardingExpiresAt()).isBefore(clock.instant());
+        sessions.write(CGCOM, journeyId, Section.ISSUANCE, section.with("r1",
+                entry.withTicketWithdrawingUntil(clock.instant().plusSeconds(5))).toJson());
+
+        // Act & Assert
+        assertRefused(holder, "r1", ProblemCode.STEP_NOT_ALLOWED,
+                JourneyAuditTrail.ConfirmationOutcome.REQUEST_NOT_AVAILABLE);
+
+        // Assert: once the withdrawal is over, the same confirmation is accepted.
+        clock.advance(Duration.ofSeconds(6));
+        service.confirm(CGCOM, holder, "r1");
+        assertThat(trail.confirmations().getLast().result())
+                .isEqualTo(JourneyAuditTrail.ConfirmationOutcome.ACCEPTED_WITH_PROCESS);
+    }
+
     /** The ways a journey stops being active while its holder confirms. */
     private enum Closing { EXPIRED, WITHDRAWN, ENDED }
 
@@ -1230,8 +1257,11 @@ class IssuanceServiceTest {
         assertThat(stored(holder).state()).isEqualTo(JourneyState.IN_PROGRESS);
         assertThat(trail.ticketRequests()).singleElement()
                 .satisfies(event -> assertThat(event.result()).isEqualTo(JourneyAuditTrail.TicketOutcome.FAILED));
-        assertThatThrownBy(() -> service.confirm(CGCOM, holder, "r1")).satisfies(e -> assertProblem(e,
-                ProblemCode.STEP_NOT_ALLOWED));
+        // EUD-419 EC-06: the confirmation was accepted, whatever happened with its ticket.
+        assertThat(trail.confirmations()).extracting(JourneyAuditTrail.RequestConfirmed::result)
+                .containsExactly(JourneyAuditTrail.ConfirmationOutcome.ACCEPTED);
+        assertRefused(holder, "r1", ProblemCode.STEP_NOT_ALLOWED,
+                JourneyAuditTrail.ConfirmationOutcome.EMAIL_NOT_VERIFIED);
     }
 
     @Test
